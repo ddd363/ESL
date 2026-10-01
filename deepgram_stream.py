@@ -73,6 +73,7 @@ class DeepgramStreamingClient:
         self.stop_event = threading.Event()
         self.connected_event = threading.Event()
         self.lock = threading.Lock()
+        self.ws_send_lock = threading.Lock()
         self.pending_chunks = collections.deque(maxlen=600)
         self.queue_lock = threading.Lock()
         self.queue_event = threading.Event()
@@ -149,7 +150,8 @@ class DeepgramStreamingClient:
             return
         try:
             self.send_in_flight_since = perf_counter()
-            ws_app.send(json.dumps({"type": "KeepAlive"}))
+            with self.ws_send_lock:
+                ws_app.send(json.dumps({"type": "KeepAlive"}))
             self.send_in_flight_since = None
             with self.lock:
                 self.last_audio_sent_at = now
@@ -303,7 +305,8 @@ class DeepgramStreamingClient:
                     chunk_bytes = self.pending_chunks.popleft()
                 self.send_in_flight_since = perf_counter()
                 try:
-                    ws_app.send(chunk_bytes, opcode=2)
+                    with self.ws_send_lock:
+                        ws_app.send(chunk_bytes, opcode=2)
                 except Exception as e:
                     self.send_in_flight_since = None
                     with self.lock:

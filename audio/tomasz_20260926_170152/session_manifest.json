@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "lesson_dir": "audio/tomasz_20260926_170152",
+  "student": "TOMASZ",
+  "status": "recording",
+  "started_at": "2026-09-26T10:01:53.007924+00:00",
+  "capture_mode": "audio_worklet",
+  "audio_clock_s": 0.0,
+  "tracks": {
+    "student": {
+      "sample_rate": 16000,
+      "samples_received": 0,
+      "last_seq": -1,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    },
+    "teacher": {
+      "sample_rate": 16000,
+      "samples_received": 0,
+      "last_seq": -1,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    }
+  }
+}

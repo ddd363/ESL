@@ -1,0 +1,855 @@
+Student transcript — Replicate openai/whisper large-v3 (single speaker)
+Confidence values are ASR certainty (exp of segment avg_logprob), not language correctness.
+Segments: 426 — average confidence 0.68
+
+[00:00] (confidence 0.83) have i don't know more words and be like you know to be more precise when you're like talking to
+
+[00:06] (confidence 0.83) someone i don't know yeah yes he's kind of yeah
+
+[00:15] (confidence 0.52) yeah sometimes I'm searching for the words you know maybe
+
+[00:33] (confidence 0.52) hmm
+
+[00:45] (confidence 0.80) I would say it's more about like talking to colleagues and also sometimes I cannot I don't
+
+[01:06] (confidence 0.80) know the line between you know informal and formal language for example oh my god I sometimes I can
+
+[01:15] (confidence 0.91) say sure but of course it's like not the you know the most formal word to say you know and it is a
+
+[01:25] (confidence 0.91) lot of like things like this like a lot of words like this that i'm using also at work
+
+[01:45] (confidence 0.89) yeah exactly so it's like okay yeah so you know but i'm working at emirates and
+
+[01:59] (confidence 0.89) you know they expect me to they expect from me like to be more maybe you know like pro
+
+[02:11] (confidence 0.60) pro customer service like this type of person so it also like makes me a thing that i need
+
+[02:22] (confidence 0.60) some lessons too
+
+[02:23] (confidence 0.60) you
+
+[02:41] (confidence 0.68) What I like?
+
+[02:59] (confidence 0.68) I would say that the people reaction and interaction with people is my biggest motivation to move
+
+[03:11] (confidence 0.85) forward and also at this job I like to be out for example we have nice layovers with
+
+[03:21] (confidence 0.85) I can travel the world you know don't spend that much money on that so and but
+
+[03:31] (confidence 0.85) in general I like this job because I just started here in emirates but I used to work
+
+[03:37] (confidence 0.72) in my previous airline also for four years.
+
+[03:45] (confidence 0.72) I guess I just like this field, you know.
+
+[03:49] (confidence 0.72) I studied in the at the aviation university as well.
+
+[03:56] (confidence 0.72) So it's kind of for me it's long time ago I decided to I chose my path, you know, and
+
+[04:02] (confidence 0.72) just pursue this and this is it.
+
+[04:07] (confidence 0.85) yeah yeah it was a low-cost company in europe uh yeah i supposed to work in kiev of course
+
+[04:23] (confidence 0.85) but because war started i moved to europe and then i decided i was so bored you know
+
+[04:31] (confidence 0.67) it was already my routine so i decided i should move forward and then came here to divide yes
+
+[04:53] (confidence 0.67) yeah
+
+[04:53] (confidence 0.56) As I checked, you are from New Zealand, that's why.
+
+[05:06] (confidence 0.56) It's kind of far, come on.
+
+[05:08] (confidence 0.56) I can't understand 17 hours flight.
+
+[05:14] (confidence 0.56) That's crazy.
+
+[05:17] (confidence 0.43) Okay.
+
+[05:27] (confidence 0.43) Okay.
+
+[05:47] (confidence 0.51) Oh my god, childhood traumas, you know.
+
+[06:01] (confidence 0.70) Okay, when I was a child, I used to dance folk dance.
+
+[06:12] (confidence 0.70) I used to folk dance and basically that's it.
+
+[06:18] (confidence 0.70) I spent like, I was doing it, no, I did it like three times a week, you know.
+
+[06:31] (confidence 0.72) I was doing some competitions as well.
+
+[06:34] (confidence 0.72) But after I left my home time, I just quit it, you know.
+
+[06:38] (confidence 0.72) So for me, it was like when I was a child, I was doing it.
+
+[06:44] (confidence 0.72) Then I stopped.
+
+[06:46] (confidence 0.72) It's just like from first grade to 12, because we have 11.
+
+[06:54] (confidence 0.72) We have 11 grades.
+
+[06:57] (confidence 0.72) So basically 11 years.
+
+[07:01] (confidence 0.82) yeah yeah i graduated from from school you know yeah so i don't know it just was
+
+[07:12] (confidence 0.82) i i from a small home like i from small hometown no i from a small town you know that's why there
+
+[07:22] (confidence 0.83) was not much to do there so it was like one of the common thing to do like as a girl in small
+
+[07:31] (confidence 0.83) town you know
+
+[07:33] (confidence 0.83) my yes but now i would not remember any of it you know now put me on the scene i would be scared i
+
+[07:45] (confidence 0.83) would run away like you know
+
+[07:46] (confidence 0.80) no not at all can you imagine i just quit you know
+
+[07:55] (confidence 0.80) yes i think i have a power to do it but you know i don't know just my life never
+
+[08:13] (confidence 0.63) give me a chance to try
+
+[08:16] (confidence 0.63) or maybe I didn't try it
+
+[08:18] (confidence 0.63) so
+
+[08:19] (confidence 0.63) wait
+
+[08:21] (confidence 0.63) never gave me a chance
+
+[08:27] (confidence 0.63) yeah
+
+[08:27] (confidence 0.63) okay
+
+[08:43] (confidence 0.65) I would say we went with my team to Odessa, it's like Ukrainian south, like, by its city
+
+[09:13] (confidence 0.65) by the sea
+
+[09:15] (confidence 0.65) so we went there and we won a prize
+
+[09:19] (confidence 0.65) I don't know, I thought we took second
+
+[09:26] (confidence 0.65) how do you say it?
+
+[09:31] (confidence 0.65) second place
+
+[09:34] (confidence 0.83) okay and i don't remember that much i'm too old to be honest
+
+[09:44] (confidence 0.83) okay let's talk about something recent like you know i don't know like i i don't remember that
+
+[09:54] (confidence 0.83) much oh my god so sorry
+
+[09:56] (confidence 0.78) yes I would say
+
+[10:13] (confidence 0.78) actually
+
+[10:16] (confidence 0.78) when I traveled to New Zealand
+
+[10:18] (confidence 0.78) for me it was life changing
+
+[10:20] (confidence 0.78) experience
+
+[10:21] (confidence 0.78) I didn't yes I didn't expect
+
+[10:24] (confidence 0.78) like this
+
+[10:25] (confidence 0.90) a beauty of nature like beauty of nature like
+
+[10:32] (confidence 0.90) natural beauty and also like all of these houses and you know the ocean i was amazed
+
+[10:44] (confidence 0.90) i was like oh my god how people can live here and how people can move out from here like you know
+
+[10:51] (confidence 0.81) But of course, like 17 hours flight, I would say that I could feel it on my body, you know, it's super tiring. But in general, yeah. And I would like, I would like to go to South Africa as well.
+
+[11:11] (confidence 0.68) to see how it differs from my reality like you know how it's
+
+[11:18] (confidence 0.68) because i've heard it's nice place as well with the beautiful nature so
+
+[11:31] (confidence 0.68) uh-huh from that
+
+[11:32] (confidence 0.65) and I would see is how it yeah how it differs from my country and the lifestyle that that
+
+[11:46] (confidence 0.65) I've been living in
+
+[11:58] (confidence 0.79) Okay, how it differs from my experience? Yeah.
+
+[12:04] (confidence 0.79) Because, for example, I don't know, from America, like about America, we watch a lot of movies, you know, a lot of TV shows.
+
+[12:15] (confidence 0.79) And you can imagine how it looks like a bit like you have some expectations, but going to South Africa, for example, New Zealand for me, it's kind of like, come on, guys, I don't hear that much from you.
+
+[12:28] (confidence 0.50) like
+
+[12:37] (confidence 0.50) maybe to Ukraine is long walk like it's long distance like you know
+
+[12:48] (confidence 0.50) yeah
+
+[12:58] (confidence 0.76) Yes, I like usually because it's the longest flight in our airline, you know, it took me
+
+[13:08] (confidence 0.76) 16 hours, like 16 hours flight, you know, and you have to be ready before the work and
+
+[13:17] (confidence 0.76) after of course you are driving to the hotel, but in the end as your reward like we get
+
+[13:24] (confidence 0.93) two days two and a half days like you know for me it it seemed like a city break
+
+[13:33] (confidence 0.93) so i tried to i don't know i tried to
+
+[13:38] (confidence 0.93) uh live or try try to live as a local one like you know i visit some yoga studios as well like
+
+[13:46] (confidence 0.93) did some shopping tried tried to observe like walked through the city i don't know i like the
+
+[13:54] (confidence 0.42) but it's quite expensive let's see
+
+[14:01] (confidence 0.42) so
+
+[14:15] (confidence 0.42) how
+
+[14:24] (confidence 0.66) yeah i'm
+
+[14:34] (confidence 0.66) i said it like how i don't know how can uh repeat sorry
+
+[14:45] (confidence 0.73) live here
+
+[14:49] (confidence 0.73) aha how
+
+[14:54] (confidence 0.73) how people can live here
+
+[14:58] (confidence 0.73) okay I see I see
+
+[14:59] (confidence 0.73) you know and I have a lot of like
+
+[15:02] (confidence 0.73) world
+
+[15:04] (confidence 0.73) world twisting like
+
+[15:05] (confidence 0.73) situations like you know
+
+[15:08] (confidence 0.73) I don't know why
+
+[15:10] (confidence 0.73) yeah
+
+[15:13] (confidence 0.68) I think in like in my Ukrainian maybe you know and with my Ukrainian brain I don't know
+
+[15:23] (confidence 0.68) what to explain so yeah
+
+[15:27] (confidence 0.68) yes yes yes yes exactly yeah that's why
+
+[15:43] (confidence 0.37) Mm-hmm.
+
+[15:55] (confidence 0.37) Mm-hmm.
+
+[15:58] (confidence 0.37) Mm-hmm.
+
+[16:13] (confidence 0.72) in Vietnam or Vienna sorry ah okay Wow this cool kind of thing to do
+
+[16:31] (confidence 0.72) mm-hmm yeah that's that's kind of sad you know because this kind of place it's
+
+[16:41] (confidence 0.76) of course like you know it if it would be like cheap or normal price everyone would move there
+
+[17:11] (confidence 0.86) yes
+
+[17:15] (confidence 0.86) okay I see actually I checked the prices for the house like you know because whenever I'm going
+
+[17:26] (confidence 0.86) out of Dubai I'm like should I move here like you know all the time I have it so I don't know
+
+[17:32] (confidence 0.86) it's like of course it's a joke because I have to like you know stay in Dubai and
+
+[17:38] (confidence 0.94) I don't know try to how to say just stay in Dubai and try myself in Dubai you know
+
+[17:48] (confidence 0.94) but whenever I'm going out of Dubai I'm trying like oh my god I have to I have to move here
+
+[17:54] (confidence 0.94) like you know I have this type of thoughts in my mind and then I'm checking how much is the
+
+[18:00] (confidence 0.94) prices like how much is the houses when I check in New Zealand oh my god like for the
+
+[18:06] (confidence 0.79) house you have to spend twice as in Europe like in like you know in Valencia
+
+[18:15] (confidence 0.79) some kind of stuff like I was like okay that's why there is not much people on
+
+[18:21] (confidence 0.79) the streets
+
+[18:36] (confidence 0.58) yes
+
+[18:38] (confidence 0.58) yes
+
+[18:40] (confidence 0.58) yes
+
+[18:52] (confidence 0.58) what did I mean?
+
+[18:54] (confidence 0.58) what did I mean?
+
+[18:56] (confidence 0.58) yes
+
+[18:58] (confidence 0.64) Yes, I thought in my mind I couldn't express myself like you know that I have to pursue
+
+[19:09] (confidence 0.64) my career in here like you know pursue pursue pursue my career yes yeah
+
+[19:17] (confidence 0.64) Yeah kind of why not
+
+[19:28] (confidence 0.79) Yeah, I just moved here, like, you know, for me, I saw the sun after gloomy Poland weather.
+
+[19:44] (confidence 0.79) I was like, oh, yes, finally, I got it.
+
+[19:48] (confidence 0.79) Like, you know, I was, I was like, you know, for me, sunny weather, it was already like,
+
+[19:55] (confidence 0.69) I made it, like you know, nice weather.
+
+[20:02] (confidence 0.69) Yeah, kind of, yeah, I spent the...
+
+[20:07] (confidence 0.69) That's the downsides of it.
+
+[20:09] (confidence 0.69) You know, I spent the summer here.
+
+[20:12] (confidence 0.69) Yeah, it was extremely hot.
+
+[20:14] (confidence 0.69) I stayed in my room most of the time, but right now it's amazing.
+
+[20:21] (confidence 0.69) Oh my God.
+
+[20:22] (confidence 0.89) in the evening you can walk normally okay maybe not during the day still but it feels quite
+
+[20:31] (confidence 0.89) normalish all right already like you know yeah for oh you have to survive like
+
+[20:40] (confidence 0.89) four five months and then you have of the rest of the months you have nice weather like you know
+
+[20:46] (confidence 0.86) sunny beach type of that you don't have to have a vacation you know anymore it's kind of you have if
+
+[20:56] (confidence 0.86) you have a um if you if you want you can go out and swim in the sea i don't know lay on the bed
+
+[21:08] (confidence 0.71) that like this kind of style lifestyle
+
+[21:13] (confidence 0.71) yes
+
+[21:25] (confidence 0.71) not at all not at all
+
+[21:26] (confidence 0.71) but they don't have even the drain system in here like you know and once it was raining
+
+[21:36] (confidence 0.87) so hard that the planes were like not taking off it was such a mess like when there is a rain
+
+[21:45] (confidence 0.87) it's like such a mess in here like you know just because i don't know it's not built like
+
+[21:51] (confidence 0.87) for the rain like the infrastructure yeah
+
+[22:04] (confidence 0.87) in the
+
+[22:06] (confidence 0.45) Vietnam yeah and is it humidity humid
+
+[22:27] (confidence 0.45) okay so
+
+[22:36] (confidence 0.86) oh yeah this is crazy do they take like vitamin d or something to
+
+[22:49] (confidence 0.86) to or no need it's like rainy and sunny or it's like rainy and you know gray
+
+[22:58] (confidence 0.74) oh my god that's why i escaped krakow you know
+
+[23:05] (confidence 0.74) so i cannot stand like this type of weather at all
+
+[23:18] (confidence 0.74) ah okay okay i see i see i see
+
+[23:28] (confidence 0.67) Yes, with the hat.
+
+[23:36] (confidence 0.67) And I saw actually Asian people, they really like to cover themselves, like, you know,
+
+[23:45] (confidence 0.67) from sun.
+
+[23:46] (confidence 0.67) Like, with the sleeves and also with the mask, like, everything.
+
+[23:53] (confidence 0.71) yes yes
+
+[24:02] (confidence 0.71) yes yes yes yes i saw that
+
+[24:08] (confidence 0.71) oh my god i have a question actually i checked that in new zealand there is a lot of cancer
+
+[24:15] (confidence 0.69) like problems just because there is a ozone holes or something in the sky how how do you call it
+
+[24:27] (confidence 0.69) how how long okay i did
+
+[24:34] (confidence 0.69) ah a hole in there okay i see i was quite surprised by this
+
+[24:40] (confidence 0.52) is it true oh my gosh okay
+
+[24:47] (confidence 0.52) yes yes
+
+[25:10] (confidence 0.51) Mm-hmm.
+
+[25:19] (confidence 0.51) Mm-hmm.
+
+[25:21] (confidence 0.51) Okay.
+
+[25:22] (confidence 0.51) Mm-hmm.
+
+[25:31] (confidence 0.51) Mm-hmm.
+
+[25:32] (confidence 0.51) I see.
+
+[25:34] (confidence 0.51) Whoa.
+
+[25:36] (confidence 0.51) Okay.
+
+[25:40] (confidence 0.38) Okay.
+
+[25:41] (confidence 0.38) Interesting.
+
+[25:42] (confidence 0.38) Okay.
+
+[25:43] (confidence 0.38) So, I'm going to go ahead and start the recording.
+
+[26:02] (confidence 0.38) Okay.
+
+[26:10] (confidence 0.44) Oh, okay.
+
+[26:20] (confidence 0.44) Yes, yes, yes.
+
+[26:30] (confidence 0.14) mm-hmm
+
+[26:41] (confidence 0.14) Oh this one
+
+[26:57] (confidence 0.14) okay
+
+[26:59] (confidence 0.70) I don't know. Okay, I'll try. Excuse me, sir, could you please be a bit more quiet?
+
+[27:15] (confidence 0.70) Like, I'm saying like this all the time. I don't know. Okay.
+
+[27:19] (confidence 0.74) no we should for you for the comfort of the customers around you or no like
+
+[27:33] (confidence 0.74) now it's maybe also yeah oh yeah yeah essentially of course for the comfort of the passengers
+
+[27:41] (confidence 0.88) around around could you please more quiet or could you please use your headphones or something
+
+[27:52] (confidence 0.88) like if they if they are could you please be more quiet okay i don't know why i imagine
+
+[27:59] (confidence 0.88) that they are watching something you know without it's like common thing
+
+[28:11] (confidence 0.84) okay excuse me yes like i'm always starting with excuse me like you know because i i i don't know
+
+[28:32] (confidence 0.84) it's it seems like normal thing to do i don't know okay so excuse me sorry
+
+[28:37] (confidence 0.64) could you please be more quiet
+
+[28:42] (confidence 0.64) because the passengers
+
+[28:45] (confidence 0.64) that is the same stuff oh my god
+
+[28:47] (confidence 0.64) oh
+
+[28:52] (confidence 0.64) yeah
+
+[28:54] (confidence 0.64) for the comfort
+
+[28:59] (confidence 0.64) of the passengers around you
+
+[29:02] (confidence 0.64) oh
+
+[29:04] (confidence 0.64) okay
+
+[29:07] (confidence 0.54) Yes.
+
+[29:14] (confidence 0.54) Mostly it's like, we don't talk that much.
+
+[29:30] (confidence 0.92) you know because we have stuff to do actually at work because sometimes we can be like you know
+
+[29:38] (confidence 0.92) only about the i would say service stuff like you know only the
+
+[29:47] (confidence 0.92) this type of thing we're discussing but later on when we have a break sometimes i cannot catch like
+
+[29:53] (confidence 0.81) some of the you know the idioms for example on or also like this for example run out like these
+
+[30:04] (confidence 0.81) things like you know when the how does it called freder yes exactly and maybe vocabulary which is
+
+[30:16] (confidence 0.64) is quite common for the natives, like you know, like, but this, like slang as well,
+
+[30:26] (confidence 0.64) yeah this, yeah, yeah, exactly.
+
+[30:32] (confidence 0.64) So sometimes I can understand the bigger context, like, out of it, but not everything.
+
+[30:46] (confidence 0.63) Yeah, I remember.
+
+[30:53] (confidence 0.63) So concise, like this type of words that I'm not using, like, concise.
+
+[31:02] (confidence 0.63) No, there is anything like conceive.
+
+[31:06] (confidence 0.63) I have no idea.
+
+[31:11] (confidence 0.79) I wrote it down like you know I was like okay I don't know this word like you know and there
+
+[31:22] (confidence 0.79) are many of these situations like it's not like one word but in general yeah and I don't
+
+[31:31] (confidence 0.79) know what should I do maybe
+
+[31:41] (confidence 0.40) Okay, I see, I see.
+
+[31:58] (confidence 0.40) It's so random.
+
+[32:11] (confidence 0.58) I cannot understand.
+
+[32:16] (confidence 0.58) Aha, I see.
+
+[32:21] (confidence 0.58) Or maybe a little... Sorry. Maybe I wrote it down, sorry, in my other phone.
+
+[32:28] (confidence 0.58) Maybe it's other words.
+
+[32:41] (confidence 0.65) I'm not gonna find it right now, I think.
+
+[32:49] (confidence 0.65) Sorry.
+
+[33:01] (confidence 0.65) TV? No, I don't have, but Netflix.
+
+[33:05] (confidence 0.65) But also...
+
+[33:07] (confidence 0.53) friends again. I know. I know, I know. Yeah. Yeah. Exactly.
+
+[33:32] (confidence 0.68) Now mostly English, but in general a lot of multicultural, you know, English and also
+
+[33:46] (confidence 0.68) Australians, a lot of Arabs as well, like from the Middle East and of course from Europe,
+
+[33:58] (confidence 0.56) And South Africa as well.
+
+[34:58] (confidence 0.75) are saying and for the red head ginger head like something completely
+
+[35:08] (confidence 0.75) kina oh no i i don't remember even i was like what looking okay
+
+[35:20] (confidence 0.75) yes yes
+
+[35:21] (confidence 0.51) true it's like him
+
+[35:27] (confidence 0.51) yes yes this word this yes yeah i was surprised right now
+
+[35:42] (confidence 0.51) rank a 10
+
+[35:43] (confidence 0.66) okay i see i see aha okay yes yes i got it oh my god so you explain me oh yes that's
+
+[35:59] (confidence 0.66) crazy
+
+[36:00] (confidence 0.66) yeah
+
+[36:13] (confidence 0.42) Yeah, yeah, yeah.
+
+[36:30] (confidence 0.42) Yes, yes.
+
+[36:30] (confidence 0.69) I don't know
+
+[36:44] (confidence 0.69) I don't know
+
+[36:48] (confidence 0.69) sometimes I have like this you know
+
+[36:50] (confidence 0.69) what should I say
+
+[37:00] (confidence 0.05) Question asked
+
+[37:06] (confidence 0.05) Question asked
+
+[37:09] (confidence 0.05) Question asked
+
+[37:44] (confidence 0.86) choose the maybe some topic for example and discuss it or like learn some words
+
+[37:53] (confidence 0.86) that maybe something for sure I would not know all of the of those but and I
+
+[38:03] (confidence 0.86) don't know maybe some like you know to choose the topic and then have some
+
+[38:11] (confidence 0.85) vocabulary maybe from this or it depends if it's not like your approach as well so i don't know
+
+[38:20] (confidence 0.85) sorry
+
+[38:24] (confidence 0.85) yeah yeah so i see is like
+
+[38:30] (confidence 0.85) maybe yeah and for example for example i don't know like films and for example
+
+[38:41] (confidence 0.80) like easter egg like you know i didn't know that like like like you know like this kind of stuff
+
+[38:48] (confidence 0.80) yeah yes so
+
+[38:56] (confidence 0.80) basically yes i i think that i'm kind of conversational right now but
+
+[39:08] (confidence 0.81) you know
+
+[39:10] (confidence 0.81) I want to understand
+
+[39:12] (confidence 0.81) everything
+
+[39:14] (confidence 0.81) yes
+
+[39:20] (confidence 0.81) it's like
+
+[39:21] (confidence 0.81) yeah it's some
+
+[39:24] (confidence 0.81) I don't know how to
+
+[39:25] (confidence 0.81) I don't know how to explain it
+
+[39:28] (confidence 0.81) it's like in the movies
+
+[39:32] (confidence 0.81) it's something that
+
+[39:34] (confidence 0.81) it's not that
+
+[39:35] (confidence 0.64) visible
+
+[39:38] (confidence 0.64) for everyone
+
+[39:41] (confidence 0.64) yeah
+
+[39:41] (confidence 0.64) hidden thing
+
+[39:45] (confidence 0.64) yeah but then
+
+[39:46] (confidence 0.64) some of the
+
+[39:48] (confidence 0.64) people
+
+[39:50] (confidence 0.64) can understand through it
+
+[39:52] (confidence 0.64) yeah
+
+[39:55] (confidence 0.54) yeah yeah yeah
+
+[40:25] (confidence 0.66) would be nice
+
+[40:39] (confidence 0.66) I think I need grandma because I really still like say she do for example
+
+[40:48] (confidence 0.66) like you know like this kind of things and that's okay I don't care that much
+
+[40:54] (confidence 0.37) about it
+
+[41:03] (confidence 0.37) yeah yeah exactly
+
+[41:24] (confidence 0.73) anything
+
+[41:28] (confidence 0.73) I don't know
+
+[41:29] (confidence 0.73) I started to travel the world
+
+[41:34] (confidence 0.73) maybe discuss
+
+[41:36] (confidence 0.73) some countries
+
+[41:37] (confidence 0.73) and their beliefs
+
+[41:40] (confidence 0.73) rules, laws
+
+[41:42] (confidence 0.73) maybe like
+
+[41:43] (confidence 0.73) cultural thing
+
+[41:45] (confidence 0.73) first
+
+[41:47] (confidence 0.73) and then
+
+[41:49] (confidence 0.73) yeah
+
+[41:51] (confidence 0.73) it seems like
+
+[41:54] (confidence 0.48) That's what I want to.
+
+[42:12] (confidence 0.48) Yeah.
+
+[42:13] (confidence 0.48) Mm hmm.
+
+[42:24] (confidence 0.72) No. I don't...
+
+[42:29] (confidence 0.72) But I know I should, but for example...
+
+[42:36] (confidence 0.72) But really, sometimes I don't have time to do this.
+
+[42:43] (confidence 0.72) Of course I have time, of course, but sometimes I'm kind of destroyed after the flight, you know.
+
+[42:49] (confidence 0.72) And I don't want to do anything.
+
+[42:52] (confidence 0.56) So I don't know, I can learn some vocabulary, you know?
+
+[43:05] (confidence 0.56) Yeah, yeah.
+
+[43:18] (confidence 0.56) Okay.
+
+[43:22] (confidence 0.51) Yeah, yeah, this sounds good.
+
+[43:38] (confidence 0.37) Yeah.
+
+[43:56] (confidence 0.37) Yeah.
+
+[44:05] (confidence 0.37) Yeah.
+
+[44:07] (confidence 0.37) Yeah.
+
+[44:08] (confidence 0.37) Yeah.
+
+[44:08] (confidence 0.37) Yeah, that's pretty good.
+
+[44:08] (confidence 0.58) good to me
+
+[44:10] (confidence 0.58) if I have money I go
+
+[44:26] (confidence 0.58) if not I will stay at
+
+[44:28] (confidence 0.58) hotel
+
+[44:29] (confidence 0.58) yes
+
+[44:33] (confidence 0.58) yes
+
+[44:33] (confidence 0.58) it's pandemic
+
+[44:36] (confidence 0.94) weekend thing but still i try to go out as much as i can like i mean out of not to go out like
+
+[44:46] (confidence 0.94) partying go out of the hotel is it right to say or no outside okay to go outside and explore
+
+[44:56] (confidence 0.94) like you know even without money but i ended up spending a lot of money of course because i want
+
+[45:04] (confidence 0.83) this that you know this kind of like emotional purchases so yes
+
+[45:15] (confidence 0.83) yeah like experiences i i can just sit on a bench and watch people how they behave how do they behave
+
+[45:26] (confidence 0.56) how they behave
+
+[45:31] (confidence 0.56) and I don't know
+
+[45:33] (confidence 0.56) just this kind of thing
+
+[45:36] (confidence 0.56) oh how they behave
+
+[45:41] (confidence 0.56) okay
+
+[45:41] (confidence 0.56) okay
+
+[45:45] (confidence 0.56) okay
+
+[45:45] (confidence 0.56) okay
+
+[45:56] (confidence 0.68) okay
+
+[46:07] (confidence 0.68) not much
+
+[46:11] (confidence 0.68) because
+
+[46:12] (confidence 0.68) for example
+
+[46:16] (confidence 0.68) I kind of also
+
+[46:19] (confidence 0.68) how to say
+
+[46:22] (confidence 0.68) I kind of also have like
+
+[46:24] (confidence 0.68) 24 hours sometimes
+
+[46:26] (confidence 0.94) like you know for me it's like five six hours of sleep and then like you know i cannot explore
+
+[46:37] (confidence 0.94) like anything like everything i have to focus on one particular thing and then
+
+[46:46] (confidence 0.94) but it depends it depends to be honest if if there is
+
+[46:51] (confidence 0.76) Niagara Falls
+
+[46:54] (confidence 0.76) close to Toronto
+
+[46:56] (confidence 0.76) I would go probably
+
+[46:58] (confidence 0.76) yeah
+
+[47:03] (confidence 0.76) worse to go and
+
+[47:05] (confidence 0.76) worse
+
+[47:06] (confidence 0.76) you know
+
+[47:10] (confidence 0.76) it's worse to spend
+
+[47:11] (confidence 0.76) the time
+
+[47:14] (confidence 0.76) on adventure rather than
+
+[47:16] (confidence 0.76) on sleep
+
+[47:17] (confidence 0.76) so you would go
+
+[47:20] (confidence 0.80) for this kind of stuff
+
+[47:22] (confidence 0.80) I hope
+
+[47:30] (confidence 0.80) I just started
+
+[47:31] (confidence 0.80) I don't know what's going to be
+
+[47:32] (confidence 0.80) in half a year
+
+[47:34] (confidence 0.80) maybe I will be dead
+
+[47:35] (confidence 0.80) after flying jet lag and all of this stuff
+
+[47:46] (confidence 0.80) no
+
+[47:47] (confidence 0.80) of course not dead
+
+[47:48] (confidence 0.80) but fed up
+
+[47:49] (confidence 0.94) because a lot of cabin crews they prefer to stay at the hotel and put money aside for example
+
+[47:58] (confidence 0.94) for the future life because you can like if you would think about it so you cannot live like that
+
+[48:06] (confidence 0.94) like whole your life but some some of the people they manage it with the kids as well so i don't
+
+[48:14] (confidence 0.78) know i haven't decided if i'm gonna stay that long like you know i will see and depends on my health
+
+[48:23] (confidence 0.78) health
+
+[48:44] (confidence 0.89) yeah i kind of fresh but the loophole here is like if you
+
+[48:55] (confidence 0.89) you don't know what to do next like you know when you're working as a cabin crew
+
+[49:03] (confidence 0.89) you kind of you don't know what can you do like what's your next step like you know what i mean
+
+[49:09] (confidence 0.86) like
+
+[49:22] (confidence 0.86) you know in your life like a lot of the they it's like you know you know this customer experience
+
+[49:30] (confidence 0.86) um it's so uncertain i would say like this this uh field it's not like you know you have like
+
+[49:39] (confidence 0.85) 10 years in tech or you have 10 years in managing people like you know it's like customer service
+
+[49:48] (confidence 0.85) you can hire like more young people they will like complete the training in two months and
+
+[49:55] (confidence 0.85) will would be good to go you know so yeah and after five years in customer service just
+
+[50:06] (confidence 0.67) it's not like i would say it's it doesn't pay you that much it doesn't pay doesn't pay
+
+[50:16] (confidence 0.67) you that much like you know
+
+[50:26] (confidence 0.67) now customers are yeah like
+
+[50:36] (confidence 0.71) if you have like enough power to do this of course and enough like qualification
+
+[50:57] (confidence 0.71) you know not everyone it's not for everyone
+
+[51:02] (confidence 0.13) maybe maybe
+
+[51:17] (confidence 0.13) yeah
+
+[51:28] (confidence 0.65) cool
+
+[51:41] (confidence 0.65) thank you
+
+[51:44] (confidence 0.65) thank you
+
+[51:46] (confidence 0.65) next time then
+
+[51:48] (confidence 0.65) you too thank you
+
+[51:58] (confidence 0.48) you
+
+[52:28] (confidence 0.48) you
+
+[52:58] (confidence 0.48) you
+
+[53:28] (confidence 0.48) you
+
+[53:58] (confidence 0.48) you
+
+[54:28] (confidence 0.48) you
+
+[54:58] (confidence 0.48) you
+
+[55:28] (confidence 0.48) you
+
+[55:58] (confidence 0.48) you
+
+[56:28] (confidence 0.48) you
+
+[56:58] (confidence 0.48) you
+
+[57:28] (confidence 0.48) you

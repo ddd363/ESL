@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "lesson_dir": "audio/nadi_20260925_120246",
+  "student": "NADI",
+  "status": "ended",
+  "started_at": "2026-09-25T05:02:46.106092+00:00",
+  "capture_mode": "audio_worklet",
+  "audio_clock_s": 6836.18,
+  "tracks": {
+    "student": {
+      "sample_rate": 48000,
+      "samples_received": 327896064,
+      "last_seq": 13625,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    },
+    "teacher": {
+      "sample_rate": 48000,
+      "samples_received": 328136704,
+      "last_seq": 13635,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    }
+  }
+}

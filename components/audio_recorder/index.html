@@ -277,6 +277,17 @@
         source.mediaMimeType = "";
       }
 
+      let pythonDisableStart = false;
+      window.addEventListener("message", (event) => {
+        if (event.data && event.data.type === "streamlit:render") {
+          const args = event.data.args;
+          if (args && typeof args.disable_start === "boolean") {
+            pythonDisableStart = args.disable_start;
+            setUiState();
+          }
+        }
+      });
+
       function setUiState() {
         for (const source of Object.values(sources)) {
           source.select.disabled = lessonState !== "idle";
@@ -286,7 +297,7 @@
         }
         recorderEl.classList.toggle("recording", lessonState === "recording");
         recorderEl.classList.toggle("paused", lessonState === "paused");
-        startBtn.disabled = lessonState !== "idle";
+        startBtn.disabled = pythonDisableStart || lessonState !== "idle";
         pauseBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
         stopBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
         pauseBtn.textContent = lessonState === "paused" ? "Resume" : "Pause";
@@ -524,7 +535,25 @@
           const hasEmptyLabels = microphones.length > 0 && !microphones.some((d) => d.label);
           if ((promptPermission || hasEmptyLabels) && navigator.mediaDevices.getUserMedia) {
             try {
-              const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+              let constraints = { audio: true };
+              
+              // Try to use a previously saved mic ID to avoid waking up the system default (e.g. bluetooth headset)
+              const savedTeacher = localStorage.getItem('esl_teacher_mic');
+              const savedStudent = localStorage.getItem('esl_student_mic');
+              if (savedTeacher) {
+                constraints = { audio: { deviceId: { exact: savedTeacher } } };
+              } else if (savedStudent) {
+                constraints = { audio: { deviceId: { exact: savedStudent } } };
+              }
+
+              let stream;
+              try {
+                stream = await navigator.mediaDevices.getUserMedia(constraints);
+              } catch (err) {
+                // Fallback to generic request if the saved device is no longer available
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+              }
+              
               stream.getTracks().forEach((track) => track.stop());
               devices = await navigator.mediaDevices.enumerateDevices();
               microphones = devices.filter((device) => device.kind === "audioinput");

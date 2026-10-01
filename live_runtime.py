@@ -651,14 +651,17 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 body = {}
 
-            lesson_dir = body.get("lesson_dir") or f"audio/lesson_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            req_lesson_dir = body.get("lesson_dir")
+            lesson_dir = req_lesson_dir or f"audio/lesson_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
             student = body.get("student", "")
             capture_mode = body.get("capture_mode", "audio_worklet")
             sources = body.get("sources", {"student": 48000, "teacher": 48000})
 
             session = get_active_session()
             if session and session.state == "recording":
-                if session.lesson_dir == lesson_dir:
+                # If the client didn't specify a lesson_dir, or specified the one we already have,
+                # adopt the active session to avoid race conditions with Streamlit's handle_recorder_event.
+                if not req_lesson_dir or session.lesson_dir == req_lesson_dir:
                     session.capture_mode = capture_mode
                     for src, rate in sources.items():
                         if src not in session.tracks:
@@ -669,7 +672,7 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": True, "lesson_dir": session.lesson_dir, "idempotent": True})
                     return
                 else:
-                    # User started a new lesson without explicitly stopping the old one (e.g. browser refresh)
+                    # User started a new explicitly-named lesson without explicitly stopping the old one
                     session.close()
 
             pm = get_provider_manager()

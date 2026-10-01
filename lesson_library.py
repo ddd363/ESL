@@ -202,6 +202,7 @@ def merge_words(*groups):
 # ---------------------------------------------------------------------------
 STUDENTS_PATH = os.path.join("outputs", "students.json")
 LESSON_META_NAME = "lesson.json"
+OBSIDIAN_STUDENTS_DIR = "/Users/spc/Documents/OBSIDIAN/VAULT/STUDENTS"
 
 
 def slugify_student(name):
@@ -216,15 +217,19 @@ def clean_student_name(name):
 
 
 def load_students(path=STUDENTS_PATH):
-    """Saved student names, in the order they should appear in the dropdown."""
+    """Saved student names, in the order they should appear in the dropdown.
+    
+    Now uses the Obsidian directory as the single source of truth.
+    """
+    names = []
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-    except Exception:
-        return []
-    names = payload.get("students") if isinstance(payload, dict) else payload
-    if not isinstance(names, list):
-        return []
+        if os.path.exists(OBSIDIAN_STUDENTS_DIR):
+            for entry in os.listdir(OBSIDIAN_STUDENTS_DIR):
+                if os.path.isdir(os.path.join(OBSIDIAN_STUDENTS_DIR, entry)) and not entry.startswith("."):
+                    names.append(entry)
+    except OSError:
+        pass
+        
     seen = set()
     ordered = []
     for name in names:
@@ -233,10 +238,16 @@ def load_students(path=STUDENTS_PATH):
         if cleaned and key not in seen:
             seen.add(key)
             ordered.append(cleaned)
+            
+    ordered.sort(key=str.lower)
+    
     test_entry = next((n for n in ordered if n.lower() == "test"), None)
     if test_entry:
         ordered.remove(test_entry)
         ordered.insert(0, test_entry)
+    else:
+        ordered.insert(0, "Test")
+        
     return ordered
 
 
@@ -261,6 +272,13 @@ def add_student(name, path=STUDENTS_PATH):
     for existing in roster:
         if existing.lower() == cleaned.lower():
             return roster, existing
+    
+    try:
+        student_dir = os.path.join(OBSIDIAN_STUDENTS_DIR, cleaned)
+        os.makedirs(student_dir, exist_ok=True)
+    except OSError:
+        pass
+
     roster.append(cleaned)
     roster.sort(key=str.lower)
     test_entry = next((n for n in roster if n.lower() == "test"), None)

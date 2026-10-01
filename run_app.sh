@@ -17,4 +17,8 @@ for key in DEEPGRAM_API_KEY REPLICATE_API_TOKEN DEEPSEEK_API_KEY; do
   fi
 done
 
-exec conda run --no-capture-output -n project1 python -m streamlit run app.py "$@"
+# Launch Chrome in the background after a short delay
+(sleep 2 && open -a "Google Chrome" "http://localhost:8501") &
+
+# Start Streamlit in headless mode so it doesn't open the default browser
+exec conda run --no-capture-output -n project1 python -m streamlit run app.py --server.headless=true "$@"

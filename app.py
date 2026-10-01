@@ -870,6 +870,36 @@ def lesson_transcript_path(lesson_dir):
     return os.path.join(lesson_dir, "transcript.txt")
 
 
+def sync_transcript_to_obsidian(lesson_dir, text):
+    try:
+        meta = lesson_library.read_lesson_meta(lesson_dir)
+        student = meta.get("student")
+        recorded = meta.get("recorded")
+        if not student or not recorded:
+            return
+        
+        # parse recorded date and format as DD-MM-YYYY HH-MM
+        try:
+            dt = datetime.strptime(recorded, "%Y-%m-%d %H:%M")
+            date_str = dt.strftime("%d-%m-%Y %H-%M")
+        except ValueError:
+            # Fallback if format doesn't match
+            date_str = recorded.replace(":", "-")
+            
+        obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
+        student_dir = os.path.join(obsidian_dir, student)
+        transcriptions_dir = os.path.join(student_dir, "transcriptions")
+        os.makedirs(transcriptions_dir, exist_ok=True)
+        
+        filename = f"{date_str} {student}.md"
+        filepath = os.path.join(transcriptions_dir, filename)
+        
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception as e:
+        log_event("obsidian_sync_error", lesson_dir=lesson_dir, error=str(e))
+
+
 def autosave_lesson(force=False):
     lesson_dir = st.session_state.get("lesson_dir")
     if not lesson_dir:
@@ -883,6 +913,17 @@ def autosave_lesson(force=False):
     if not consensus_words and not raw_dg and not force:
         return
     turns = group_turns(consensus_words if consensus_words else raw_dg)
+    deepseek_utts = st.session_state.get("deepseek_utterances") or {}
+    if deepseek_utts:
+        for t in turns:
+            utt_id = make_utterance_key(t["source"], t["start"], t["end"], t["text"])
+            if utt_id in deepseek_utts:
+                t["text"] = deepseek_utts[utt_id]
+                t["words"] = None
+                t["deepseek_finalized"] = True
+            else:
+                t["deepseek_finalized"] = False
+
     header = (
         f"Lesson: {os.path.basename(lesson_dir)}\n"
         f"Saved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
@@ -890,7 +931,9 @@ def autosave_lesson(force=False):
     try:
         os.makedirs(lesson_dir, exist_ok=True)
         with open(lesson_transcript_path(lesson_dir), "w", encoding="utf-8") as f:
-            f.write(header + build_transcript_text(turns) + "\n")
+            transcript_text = header + build_transcript_text(turns) + "\n"
+            f.write(transcript_text)
+        sync_transcript_to_obsidian(lesson_dir, transcript_text)
         # Raw Deepgram words saved to words.json (retains original lesson record contract)
         with open(os.path.join(lesson_dir, "words.json"), "w", encoding="utf-8") as f:
             json.dump({"version": 2, "words": raw_dg}, f, ensure_ascii=False)
@@ -1327,13 +1370,102 @@ def write_prerecorded_lesson(lesson_dir, words, raw_by_source):
         f"(Deepgram {DEEPGRAM_DEFAULT_MODEL}, pre-recorded)\n\n"
     )
     with open(transcript_path, "w", encoding="utf-8") as f:
-        f.write(header + build_transcript_text(group_turns(words)) + "\n")
+        transcript_text = header + build_transcript_text(group_turns(words)) + "\n"
+        f.write(transcript_text)
+    sync_transcript_to_obsidian(lesson_dir, transcript_text)
     # Kept whole: the raw reply carries per-word detail the app does not read
     # today, and re-running costs another pass over the audio.
     for source, payload in raw_by_source.items():
         raw_path = os.path.join(lesson_dir, f"{source}.deepgram.json")
         with open(raw_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def run_gladia_prerecorded(audio_path, source):
+    """POST one microphone's file to Gladia; return words."""
+    api_key = os.environ.get("GLADIA_API_KEY")
+    if not api_key:
+        raise RuntimeError("GLADIA_API_KEY not set.")
+    headers = {"x-gladia-key": api_key}
+    
+    with open(audio_path, "rb") as f:
+        files = {"audio": (os.path.basename(audio_path), f, "audio/wav")}
+        response = httpx.post("https://api.gladia.io/v2/upload", headers=headers, files=files, timeout=120.0)
+    response.raise_for_status()
+    audio_url = response.json()["audio_url"]
+    
+    payload = {
+        "audio_url": audio_url,
+        "diarization": False,
+        "language_config": {"languages": ["en"]},
+    }
+    response = httpx.post("https://api.gladia.io/v2/transcription", headers=headers, json=payload, timeout=60.0)
+    response.raise_for_status()
+    result_url = response.json()["result_url"]
+    
+    import time
+    while True:
+        res = httpx.get(result_url, headers=headers, timeout=60.0)
+        res.raise_for_status()
+        data = res.json()
+        if data.get("status") == "done":
+            break
+        if data.get("status") == "error":
+            raise RuntimeError(f"Gladia failed: {data}")
+        time.sleep(2.0)
+        
+    words = []
+    if "result" in data and "transcription" in data["result"]:
+        for utt in data["result"]["transcription"].get("utterances", []):
+            for w in utt.get("words", []):
+                words.append({
+                    "word": w["word"],
+                    "start": w["start"],
+                    "end": w["end"],
+                    "confidence": w.get("confidence", 1.0),
+                    "source": source
+                })
+    return words
+
+
+def run_assemblyai_prerecorded(audio_path, source):
+    """POST one microphone's file to AssemblyAI; return words."""
+    api_key = os.environ.get("ASSEMBLYAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("ASSEMBLYAI_API_KEY not set.")
+    headers = {"authorization": api_key}
+    
+    with open(audio_path, "rb") as f:
+        response = httpx.post("https://api.assemblyai.com/v2/upload", headers=headers, content=f.read(), timeout=120.0)
+    response.raise_for_status()
+    upload_url = response.json()["upload_url"]
+    
+    response = httpx.post("https://api.assemblyai.com/v2/transcript", headers=headers, json={"audio_url": upload_url, "language_code": "en"}, timeout=60.0)
+    response.raise_for_status()
+    transcript_id = response.json()["id"]
+    
+    poll_url = f"https://api.assemblyai.com/v2/transcript/{transcript_id}"
+    import time
+    while True:
+        res = httpx.get(poll_url, headers=headers, timeout=60.0)
+        res.raise_for_status()
+        data = res.json()
+        if data["status"] == "completed":
+            break
+        if data["status"] == "error":
+            raise RuntimeError(f"AssemblyAI failed: {data.get('error')}")
+        time.sleep(2.0)
+        
+    words = []
+    for w in data.get("words", []):
+        words.append({
+            "word": w["text"],
+            "start": w["start"] / 1000.0,
+            "end": w["end"] / 1000.0,
+            "confidence": w.get("confidence", 1.0),
+            "source": source
+        })
+    return words
 
 
 def run_deepgram_batch_job(lesson_dir, tracks):
@@ -1367,6 +1499,83 @@ def run_deepgram_batch_job(lesson_dir, tracks):
         }
     except Exception as e:
         return {"ok": False, "lesson_dir": lesson_dir, "error": str(e)}
+
+
+def _update_job_status(lesson_dir, msg):
+    try:
+        with open(os.path.join(lesson_dir, "status.txt"), "w", encoding="utf-8") as f:
+            f.write(msg)
+    except Exception:
+        pass
+
+def run_full_pipeline_job(lesson_dir, tracks):
+    try:
+        _update_job_status(lesson_dir, "Step 1/5: Running Deepgram batch transcription...")
+        dg_res = run_deepgram_batch_job(lesson_dir, tracks)
+        if not dg_res.get("ok"):
+            return {"ok": False, "error": f"Deepgram failed: {dg_res.get('error')}"}
+
+        gl_words = []
+        aai_words = []
+        
+        for source in ("student", "teacher"):
+            path = tracks.get(source)
+            if not path or not os.path.exists(path):
+                continue
+                
+            try:
+                _update_job_status(lesson_dir, f"Step 2/5: Running Gladia pre-recorded transcription for {source}...")
+                gl_w = run_gladia_prerecorded(path, source)
+                gl_words.extend(gl_w)
+            except Exception as e:
+                log_event("gladia_batch_error", error=str(e), source=source)
+                
+            try:
+                _update_job_status(lesson_dir, f"Step 3/5: Running AssemblyAI pre-recorded transcription for {source}...")
+                aai_w = run_assemblyai_prerecorded(path, source)
+                aai_words.extend(aai_w)
+            except Exception as e:
+                log_event("assemblyai_batch_error", error=str(e), source=source)
+
+                
+        if gl_words:
+            gl_words.sort(key=lambda w: w["start"])
+            with open(os.path.join(lesson_dir, "words_gladia.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": 2, "words": gl_words}, f, ensure_ascii=False)
+                
+        if aai_words:
+            aai_words.sort(key=lambda w: w["start"])
+            with open(os.path.join(lesson_dir, "words_assemblyai.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": 2, "words": aai_words}, f, ensure_ascii=False)
+
+        # Generate consensus
+        _update_job_status(lesson_dir, "Step 4/5: Generating multi-provider consensus...")
+        dg_words = load_lesson_words(lesson_dir)
+        if dg_words:
+            max_end = max((w.get("end", 0.0) for w in dg_words), default=0.0)
+            consensus = build_consensus_words(
+                dg_words=dg_words,
+                gl_words=gl_words,
+                aai_words=aai_words,
+                source="student",  # Fallback source
+                gladia_active=bool(gl_words),
+                assemblyai_active=bool(aai_words),
+                audio_clock=max_end + 10.0
+            )
+            with open(os.path.join(lesson_dir, "words_consensus.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": 2, "words": consensus}, f, ensure_ascii=False)
+
+        selected = tracks.get("student") or tracks.get("teacher")
+        if selected:
+            _update_job_status(lesson_dir, "Step 5/5: Running DeepSeek synthesis...")
+            ds_res = run_deepseek_job(lesson_dir, selected)
+            if isinstance(ds_res, dict) and not ds_res.get("ok"):
+                return {"ok": False, "error": f"DeepSeek failed: {ds_res.get('error')}"}
+                
+        _update_job_status(lesson_dir, "Complete.")
+        return {"ok": True, "lesson_dir": lesson_dir, "counts": dg_res.get("counts")}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 # ---------------------------------------------------------------------------
@@ -1665,12 +1874,12 @@ DEEPSEEK_SYSTEM_PROMPT = (
     "speakers (each on a separate microphone, so speaker labels are reliable).\n"
     "- 'gladia_live' (may be absent): word-level, with a confidence per word, "
     "covering BOTH speakers.\n"
+    "- 'assemblyai_live' (may be absent): word-level, with a confidence per word, "
+    "covering BOTH speakers.\n"
     "- 'live_consensus' (may be absent): deterministic real-time reconciliation "
     "between Deepgram and Gladia. Spans marked 'consensus' indicate both engines agreed "
     "on the word. Spans marked 'uncertain' indicate engine disagreement or disputed "
-    "insertions/deletions and should NOT be treated as ground truth.\n"
-    "- 'whisper_large_v3' (may be absent): segment-level, with a probability per "
-    "segment, covering the STUDENT only.\n\n"
+    "insertions/deletions and should NOT be treated as ground truth.\n\n"
     "Your job: merge these into one chronological transcript of what was really "
     "said. Where the viewpoints disagree on words, choose the reading best supported "
     "by the evidence (engine agreement, higher confidence/probability, acoustic plausibility). "
@@ -2487,6 +2696,9 @@ def init_session_state():
         "deepgram_batch_future": None,
         "deepgram_batch_error": "",
         "deepgram_batch_note": "",
+        "full_pipeline_future": None,
+        "full_pipeline_error": "",
+        "full_pipeline_note": "",
         "live_feedback_on": False,      # the toggle widget's own key
         "live_feedback_switch": False,  # mirror of it, safe to read from a fragment
         "live_feedback_windows": [],    # [[audio_start, audio_end_or_None], ...]
@@ -2555,8 +2767,19 @@ def handle_recorder_event(payload):
         session = live_runtime.get_active_session()
         if session and session.lesson_dir and os.path.isdir(session.lesson_dir):
             st.session_state.lesson_dir = session.lesson_dir
-            session.student = st.session_state.get("student_name") or ""
+            student_name = st.session_state.get("student_name") or ""
+            session.student = student_name
             session.write_manifest()
+            
+            # Ensure lesson.json exists so Obsidian sync and history loaders have the metadata
+            try:
+                lesson_library.write_lesson_meta(
+                    session.lesson_dir,
+                    student=lesson_library.clean_student_name(student_name),
+                    recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                )
+            except Exception as e:
+                log_event("lesson_meta_write_error", lesson_dir=session.lesson_dir, error=str(e))
         else:
             st.session_state.lesson_dir = new_lesson_dir(st.session_state.get("student_name"))
 
@@ -2871,6 +3094,40 @@ def render_styles():
             font-size: 0.78rem; color: #8a93a3; margin-top: 2px;
         }
         .fb-counts .flagged { color: #b42318; font-weight: 600; }
+
+        @media (prefers-color-scheme: dark) {
+            .lesson-status { color: #cbd5e1; }
+            .lesson-status .state.recording { background: #064e3b; color: #34d399; }
+            .lesson-status .state.paused { background: #451a03; color: #fbbf24; }
+            .lesson-status .state.ended, .lesson-status .state.idle { background: #334155; color: #cbd5e1; }
+            .transcript-pane { background: #0f172a; border-color: #1e293b; }
+            .copy-transcript-btn { background: #1e293b; border-color: #334155; color: #f8fafc; }
+            .copy-transcript-btn:hover { background: #334155; border-color: #475569; color: #ffffff; }
+            .copy-transcript-btn.copied { background: #064e3b; border-color: #047857; color: #34d399; }
+            .turn .ts { color: #94a3b8; }
+            .turn .ts .deepseek-unprocessed { color: #fbbf24; }
+            .turn.student .speaker { color: #4ade80; }
+            .turn.teacher .speaker { color: #60a5fa; }
+            .turn.teacher .text { color: #f1f5f9; }
+            .turn.interim .text { color: #94a3b8; }
+            .sent.pending .sent-text { text-decoration-color: #475569; }
+            .sent.active-pinned .sent-text { outline-color: #3b82f6; background: rgba(59, 130, 246, 0.15) !important; }
+            #fb-popup { background: #1e293b; border-color: #334155; color: #f1f5f9; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+            #fb-popup.pinned { border-color: #3b82f6; box-shadow: 0 14px 36px rgba(59, 130, 246, 0.2), 0 2px 8px rgba(0, 0, 0, 0.3); }
+            .fb-popup-pin-badge { color: #93c5fd; background: rgba(59, 130, 246, 0.2); }
+            .fb-popup-close { color: #94a3b8; }
+            .fb-popup-close:hover { color: #f1f5f9; background: #334155; }
+            .fb-card .fb-label.failed, #fb-popup .fb-label.failed { background: #451a03; color: #fbbf24; }
+            .fb-card .fb-label, #fb-popup .fb-label { background: #450a0a; color: #f87171; }
+            .fb-card .fb-said, #fb-popup .fb-said { color: #94a3b8; border-left-color: #334155; }
+            .fb-card .fb-exp, #fb-popup .fb-exp { color: #cbd5e1; }
+            .fb-card .fb-fix, #fb-popup .fb-fix { color: #34d399; }
+            .fb-card .fb-fix::before, #fb-popup .fb-fix::before { color: #64748b; }
+            .uncertain-word { color: #fbbf24; background: rgba(245, 158, 11, 0.15); }
+            .uncertain-word:hover { background: rgba(245, 158, 11, 0.25); }
+            .fb-counts { color: #94a3b8; }
+            .fb-counts .flagged { color: #f87171; }
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -2944,7 +3201,7 @@ def _segment_html(segment):
     text = segment.get("html_text") or html.escape(segment["text"])
     state = segment.get("state")
     if state not in ("flagged", "pending", "checked", "failed"):
-        return f"{text} "
+        return f"{text} " if text else ""
     if state in ("pending", "checked"):
         return f'<span class="sent {state}"><span class="sent-text">{text}</span></span> '
 
@@ -2990,17 +3247,35 @@ def turn_segments(turn, word_to_sentence, sentences_by_id, feedback, in_flight):
     which is correct.
     """
     runs = []
-    for word in (turn.get("words") or []):
-        token = (word.get("word") or "").strip()
-        if not token:
-            continue
-        sentence_id = word_to_sentence.get(id(word))
-        formatted = _format_word_html(word)
-        if runs and runs[-1]["id"] == sentence_id:
-            runs[-1]["tokens"].append(token)
-            runs[-1]["formatted"].append(formatted)
+    if turn.get("words"):
+        for word in turn["words"]:
+            token = (word.get("word") or "").strip()
+            if not token:
+                continue
+            sentence_id = word_to_sentence.get(id(word))
+            formatted = _format_word_html(word)
+            if runs and runs[-1]["id"] == sentence_id:
+                runs[-1]["tokens"].append(token)
+                runs[-1]["formatted"].append(formatted)
+            else:
+                runs.append({"id": sentence_id, "tokens": [token], "formatted": [formatted]})
+    else:
+        # Synthesized text without word timestamps. Find sentences that overlap this turn to attach their feedback.
+        turn_start = turn["start"]
+        turn_end = turn["end"]
+        turn_sents = [s for s in sentences_by_id.values() 
+                      if s["source"] == turn["source"] and s["start"] <= turn_end and s["end"] >= turn_start]
+        turn_sents.sort(key=lambda x: x["start"])
+        if not turn_sents:
+            runs.append({"id": None, "text": turn["text"], "html_text": html.escape(turn["text"])})
         else:
-            runs.append({"id": sentence_id, "tokens": [token], "formatted": [formatted]})
+            for i, s in enumerate(turn_sents):
+                runs.append({
+                    "id": s["id"],
+                    "text": turn["text"] if i == 0 else "",
+                    "html_text": html.escape(turn["text"]) if i == 0 else "",
+                    "sentence": s["text"]
+                })
     segments = []
     for run in runs:
         segment = {
@@ -3431,10 +3706,10 @@ def load_lesson_into_session(lesson_dir):
     )
 
 
-def create_lesson_from_uploads(files, name):
-    """Write uploaded audio into a new folder under audio/, return its path."""
-    # basename() only: an uploaded filename is untrusted and must not be able
-    # to point anywhere but inside the new lesson folder.
+def create_lesson_from_uploads(files, name, speakers_map=None):
+    """Write uploaded audio into a new folder under audio/, return its path.
+    Files belonging to the same speaker are concatenated consecutively."""
+    speakers_map = speakers_map or {}
     safe = "".join(c for c in (name or "").strip() if c.isalnum() or c in " -_").strip()
     folder = safe or f"lesson_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     lesson_dir = os.path.join(AUDIO_DIR, folder)
@@ -3443,11 +3718,54 @@ def create_lesson_from_uploads(files, name):
         lesson_dir = os.path.join(AUDIO_DIR, f"{folder}_{suffix}")
         suffix += 1
     os.makedirs(lesson_dir, exist_ok=True)
+
+    try:
+        from pydub import AudioSegment
+        import io
+        has_pydub = True
+    except ImportError:
+        has_pydub = False
+
+    if not has_pydub:
+        for upload in files:
+            target = os.path.join(lesson_dir, os.path.basename(upload.name))
+            with open(target, "wb") as f:
+                f.write(upload.getbuffer())
+            log_event("lesson_upload_saved", path=target, bytes=os.path.getsize(target))
+        return lesson_dir
+
+    by_speaker = {"student": [], "teacher": []}
     for upload in files:
-        target = os.path.join(lesson_dir, os.path.basename(upload.name))
-        with open(target, "wb") as f:
-            f.write(upload.getbuffer())
-        log_event("lesson_upload_saved", path=target, bytes=os.path.getsize(target))
+        speaker = speakers_map.get(upload.name, "student")
+        by_speaker[speaker].append(upload)
+        
+    for speaker, spk_files in by_speaker.items():
+        if not spk_files:
+            continue
+            
+        combined = None
+        for upload in spk_files:
+            ext = os.path.splitext(upload.name)[1].lower().lstrip(".")
+            format = "mp4" if ext in ("m4a", "mp4") else ext
+            buf = io.BytesIO(upload.getbuffer())
+            try:
+                audio = AudioSegment.from_file(buf, format=format)
+                if combined is None:
+                    combined = audio
+                else:
+                    combined += audio
+            except Exception as e:
+                log_event("audio_concat_error", error=str(e), file=upload.name)
+                # Fallback to direct save
+                target = os.path.join(lesson_dir, f"{speaker}_{os.path.basename(upload.name)}")
+                with open(target, "wb") as f:
+                    f.write(upload.getbuffer())
+                
+        if combined is not None:
+            target = os.path.join(lesson_dir, f"{speaker}.wav")
+            combined.export(target, format="wav")
+            log_event("lesson_upload_saved", path=target, bytes=os.path.getsize(target))
+            
     return lesson_dir
 
 
@@ -3501,21 +3819,61 @@ def render_load_lesson():
         "Audio files",
         type=sorted(ext.lstrip(".") for ext in LESSON_AUDIO_EXTS),
         accept_multiple_files=True,
-        help=(
-            "Put 'student' or 'teacher' in each filename so the speakers are kept "
-            "apart. A single file with neither word is read as the student."
-        ),
+        help="Upload one or more files. Use the checkboxes to label the speaker for each file.",
         key="lesson_upload_files",
     )
+    upload_speakers = {}
+    if uploads:
+        st.markdown("**Assign speakers (default: Student)**")
+        for upload in uploads:
+            is_teacher = st.checkbox(f"'{upload.name}' is Teacher", key=f"is_teacher_{upload.name}")
+            upload_speakers[upload.name] = "teacher" if is_teacher else "student"
+
     folder_name = st.text_input(
         "Folder name (optional)",
         placeholder="e.g. maria lesson 4",
         key="lesson_upload_name",
     )
-    if st.button("Create lesson from these files", disabled=live or not uploads):
-        new_dir = create_lesson_from_uploads(uploads, folder_name)
-        load_lesson_into_session(new_dir)
-        st.rerun()
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Create lesson from these files", disabled=live or not uploads):
+            new_dir = create_lesson_from_uploads(uploads, folder_name, upload_speakers)
+            load_lesson_into_session(new_dir)
+            st.rerun()
+    with c2:
+        running = st.session_state.full_pipeline_future is not None
+        if st.button("Create and transcribe (Full Pipeline)", type="primary", disabled=live or not uploads or running):
+            new_dir = create_lesson_from_uploads(uploads, folder_name, upload_speakers)
+            load_lesson_into_session(new_dir)
+            tracks = lesson_library.lesson_tracks(new_dir)
+            if tracks:
+                st.session_state.full_pipeline_error = ""
+                st.session_state.full_pipeline_note = ""
+                st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
+                    run_full_pipeline_job, new_dir, dict(tracks)
+                )
+            else:
+                st.session_state.full_pipeline_error = "Could not identify valid audio tracks. Ensure you include 'student' or 'teacher' in filenames, or upload exactly one file."
+                st.session_state.full_pipeline_note = ""
+            st.rerun()
+
+    if st.session_state.full_pipeline_future is not None:
+        status_msg = "Running full pipeline (Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek). This will take a few minutes..."
+        if st.session_state.get("lesson_dir"):
+            status_path = os.path.join(st.session_state.lesson_dir, "status.txt")
+            if os.path.exists(status_path):
+                try:
+                    with open(status_path, "r", encoding="utf-8") as f:
+                        current_step = f.read().strip()
+                        if current_step:
+                            status_msg = f"{current_step}\n\n(Full pipeline: Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek)"
+                except Exception:
+                    pass
+        st.info(status_msg)
+    if st.session_state.full_pipeline_error:
+        st.error(st.session_state.full_pipeline_error)
+    if st.session_state.full_pipeline_note:
+        st.success(st.session_state.full_pipeline_note)
 
 
 def render_deepgram_batch(lesson_dir, tracks):
@@ -3871,6 +4229,27 @@ def poll_synthesis_job():
         st.session_state.synthesis_error = result.get("error") or "DeepSeek synthesis failed."
 
 
+def poll_full_pipeline_job():
+    future = st.session_state.full_pipeline_future
+    if future is None:
+        return
+    if not future.done():
+        return
+    st.session_state.full_pipeline_future = None
+    try:
+        result = future.result()
+    except Exception as e:
+        st.session_state.full_pipeline_error = str(e)
+        return
+    if not result.get("ok"):
+        st.session_state.full_pipeline_error = result.get("error") or "Full pipeline failed."
+        return
+    
+    # Reload lesson from files to show all transcripts
+    load_lesson_into_session(result["lesson_dir"])
+    st.session_state.full_pipeline_note = "Full pipeline complete."
+
+
 # ---------------------------------------------------------------------------
 def render_deepseek_inspection_window():
     with st.expander("DeepSeek sentence-by-sentence feedback & inspection", expanded=False):
@@ -4086,8 +4465,24 @@ def render_app():
     poll_replicate_job()
     poll_synthesis_job()
     poll_deepgram_batch_job()
+    poll_full_pipeline_job()
 
     st.title("Lesson Transcriber")
+    
+    # Check if Obsidian Vault is accessible
+    obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
+    try:
+        if os.path.exists(obsidian_dir):
+            os.listdir(obsidian_dir)
+    except PermissionError:
+        st.error(
+            "⚠️ **macOS Permission Denied:** The app cannot access your Obsidian Vault at "
+            f"`{obsidian_dir}`.\n\n"
+            "This will prevent student names from loading and transcripts from syncing. "
+            "Please grant the terminal you are using to run this app (e.g. Terminal, iTerm, or VSCode) "
+            "access to the Documents folder in macOS **System Settings > Privacy & Security > Files and Folders**, "
+            "then restart the app."
+        )
     render_status_bar()
 
     with st.expander(
@@ -4098,7 +4493,10 @@ def render_app():
 
     render_student_picker()
 
-    recorder_value = audio_recorder_component(key="audio_recorder")
+    recorder_value = audio_recorder_component(
+        key="audio_recorder",
+        disable_start=not bool(st.session_state.get("student_name")),
+    )
     recorder_payload = parse_recorder_value(recorder_value)
     if recorder_payload:
         handle_recorder_event(recorder_payload)
@@ -4279,7 +4677,9 @@ def render_app():
         st.session_state.replicate_future is not None
         or st.session_state.synthesis_future is not None
         or st.session_state.deepgram_batch_future is not None
+        or st.session_state.full_pipeline_future is not None
         or bool(st.session_state.live_feedback_futures)
+        or bool(st.session_state.get("deepseek_utterance_futures"))
         or (
             st.session_state.get("retrospective_run")
             and not st.session_state.retrospective_run.get("is_complete")
