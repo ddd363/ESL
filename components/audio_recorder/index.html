@@ -278,12 +278,16 @@
       }
 
       let pythonDisableStart = false;
+      let pythonStudentName = "";
       window.addEventListener("message", (event) => {
         if (event.data && event.data.type === "streamlit:render") {
           const args = event.data.args;
           if (args && typeof args.disable_start === "boolean") {
             pythonDisableStart = args.disable_start;
             setUiState();
+          }
+          if (args && typeof args.student_name === "string") {
+            pythonStudentName = args.student_name;
           }
         }
       });
@@ -1053,14 +1057,26 @@
           const activeModes = activeSources.map(([, s]) => s.captureMode || "script_processor");
           const modeUsed = activeModes.includes("audio_worklet") ? "audio_worklet" : "script_processor";
 
-          fetch(`${INGESTION_SERVER_URL}/lesson/start`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              capture_mode: modeUsed,
-              sources: sourcesConfig,
-            }),
-          }).catch((err) => console.warn("Could not notify ingestion server of start:", err));
+          let assignedLessonDir = null;
+          try {
+            const startResp = await fetch(`${INGESTION_SERVER_URL}/lesson/start`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                student: pythonStudentName,
+                capture_mode: modeUsed,
+                sources: sourcesConfig,
+              }),
+            });
+            if (startResp.ok) {
+              const startData = await startResp.json();
+              if (startData && startData.lesson_dir) {
+                assignedLessonDir = startData.lesson_dir;
+              }
+            }
+          } catch (err) {
+            console.warn("Could not notify ingestion server of start:", err);
+          }
 
           try {
             drawWaveform();
@@ -1068,6 +1084,8 @@
             emitEvent("waveform_error", { message: String(err) });
           }
           emitEvent("lesson_started", {
+            lesson_dir: assignedLessonDir,
+            student: pythonStudentName,
             sources: sourcesConfig,
             capture_mode: modeUsed,
           });
@@ -1522,18 +1540,41 @@
               }
             }
             if (!text) return;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(text).then(() => {
-                const prevHtml = btn.innerHTML;
-                btn.innerHTML = "✓ Copied!";
-                btn.classList.add("copied");
-                setTimeout(() => {
-                  btn.innerHTML = prevHtml;
-                  btn.classList.remove("copied");
-                }, 2000);
-              }).catch((err) => {
+
+            function onCopySuccess() {
+              const prevHtml = btn.innerHTML;
+              btn.innerHTML = "✓ Copied!";
+              btn.classList.add("copied");
+              setTimeout(() => {
+                btn.innerHTML = prevHtml;
+                btn.classList.remove("copied");
+              }, 2000);
+            }
+
+            function fallbackCopy(txt) {
+              try {
+                const textarea = doc.createElement("textarea");
+                textarea.value = txt;
+                textarea.style.position = "fixed";
+                textarea.style.top = "-9999px";
+                doc.body.appendChild(textarea);
+                textarea.select();
+                doc.execCommand("copy");
+                doc.body.removeChild(textarea);
+                onCopySuccess();
+              } catch (err) {
+                console.warn("Fallback clipboard copy failed:", err);
+              }
+            }
+
+            const nav = win.navigator || navigator;
+            if (nav.clipboard && nav.clipboard.writeText) {
+              nav.clipboard.writeText(text).then(onCopySuccess).catch((err) => {
                 console.warn("Clipboard copy failed:", err);
+                fallbackCopy(text);
               });
+            } else {
+              fallbackCopy(text);
             }
           });
         } catch (e) {

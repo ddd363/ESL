@@ -39,6 +39,7 @@ import collections
 import concurrent.futures
 import http.server
 import json
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import lesson_audio
+import lesson_library
 from deepgram_stream import DeepgramStreamingClient
 from gladia_stream import GladiaStreamingClient
 from assemblyai_stream import AssemblyAIStreamingClient
@@ -348,55 +350,131 @@ class ProviderManager:
             new_streamer.send_pcm16(chunk_bytes)
 
     def _retire_deepgram_streamer(self, source: str, streamer: DeepgramStreamingClient):
-        snap = streamer.snapshot()
-        offset = self.deepgram_offsets.get(source, 0.0)
-        for w in snap["final_words"]:
-            st_time = (w.get("start") or 0.0) + offset
-            end_time = (w.get("end") or 0.0) + offset
-            token = w.get("word") or ""
-            self.retired_words_deepgram.append({
-                "source": source,
-                "word": token,
-                "start": st_time,
-                "end": end_time,
-                "confidence": w.get("confidence"),
-            })
-        self.deepgram_offsets[source] = offset + streamer.audio_seconds_sent()
-        threading.Thread(target=lambda: streamer.close(), daemon=True, name=f"deepgram-close-{source}").start()
+        with self.lock:
+            snap = streamer.snapshot()
+            offset = self.deepgram_offsets.get(source, 0.0)
+            initial_count = len(snap.get("final_words", []))
+            for w in snap.get("final_words", []):
+                st_time = (w.get("start") or 0.0) + offset
+                end_time = (w.get("end") or 0.0) + offset
+                token = w.get("word") or ""
+                self.retired_words_deepgram.append({
+                    "source": source,
+                    "word": token,
+                    "start": st_time,
+                    "end": end_time,
+                    "confidence": w.get("confidence"),
+                })
+
+        def _do_retire():
+            try:
+                streamer.close()
+            except Exception:
+                pass
+            final_snap = streamer.snapshot()
+            with self.lock:
+                offset = self.deepgram_offsets.get(source, 0.0)
+                new_words = final_snap.get("final_words", [])[initial_count:]
+                for w in new_words:
+                    st_time = (w.get("start") or 0.0) + offset
+                    end_time = (w.get("end") or 0.0) + offset
+                    token = w.get("word") or ""
+                    self.retired_words_deepgram.append({
+                        "source": source,
+                        "word": token,
+                        "start": st_time,
+                        "end": end_time,
+                        "confidence": w.get("confidence"),
+                    })
+                self.deepgram_offsets[source] = offset + streamer.audio_seconds_sent()
+                
+        t = threading.Thread(target=_do_retire, daemon=True, name=f"deepgram-close-{source}")
+        t.start()
+        return t
 
     def _retire_gladia_streamer(self, source: str, streamer: GladiaStreamingClient):
-        snap = streamer.snapshot()
-        offset = self.gladia_offsets.get(source, 0.0)
-        for w in snap["final_words"]:
-            st_time = (w.get("start") or 0.0) + offset
-            end_time = (w.get("end") or 0.0) + offset
-            token = w.get("word") or ""
-            self.retired_words_gladia.append({
-                "source": source,
-                "word": token,
-                "start": st_time,
-                "end": end_time,
-                "confidence": w.get("confidence"),
-            })
-        self.gladia_offsets[source] = offset + streamer.audio_seconds_sent()
-        threading.Thread(target=lambda: streamer.close(), daemon=True, name=f"gladia-close-{source}").start()
+        with self.lock:
+            snap = streamer.snapshot()
+            offset = self.gladia_offsets.get(source, 0.0)
+            initial_count = len(snap.get("final_words", []))
+            for w in snap.get("final_words", []):
+                st_time = (w.get("start") or 0.0) + offset
+                end_time = (w.get("end") or 0.0) + offset
+                token = w.get("word") or ""
+                self.retired_words_gladia.append({
+                    "source": source,
+                    "word": token,
+                    "start": st_time,
+                    "end": end_time,
+                    "confidence": w.get("confidence"),
+                })
+
+        def _do_retire():
+            try:
+                streamer.close()
+            except Exception:
+                pass
+            final_snap = streamer.snapshot()
+            with self.lock:
+                offset = self.gladia_offsets.get(source, 0.0)
+                new_words = final_snap.get("final_words", [])[initial_count:]
+                for w in new_words:
+                    st_time = (w.get("start") or 0.0) + offset
+                    end_time = (w.get("end") or 0.0) + offset
+                    token = w.get("word") or ""
+                    self.retired_words_gladia.append({
+                        "source": source,
+                        "word": token,
+                        "start": st_time,
+                        "end": end_time,
+                        "confidence": w.get("confidence"),
+                    })
+                self.gladia_offsets[source] = offset + streamer.audio_seconds_sent()
+        t = threading.Thread(target=_do_retire, daemon=True, name=f"gladia-close-{source}")
+        t.start()
+        return t
 
     def _retire_assemblyai_streamer(self, source: str, streamer: AssemblyAIStreamingClient):
-        snap = streamer.snapshot()
-        offset = self.assemblyai_offsets.get(source, 0.0)
-        for w in snap["final_words"]:
-            st_time = (w.get("start") or 0.0) + offset
-            end_time = (w.get("end") or 0.0) + offset
-            token = w.get("word") or ""
-            self.retired_words_assemblyai.append({
-                "source": source,
-                "word": token,
-                "start": st_time,
-                "end": end_time,
-                "confidence": w.get("confidence"),
-            })
-        self.assemblyai_offsets[source] = offset + streamer.audio_seconds_sent()
-        threading.Thread(target=lambda: streamer.close(), daemon=True, name=f"assemblyai-close-{source}").start()
+        with self.lock:
+            snap = streamer.snapshot()
+            offset = self.assemblyai_offsets.get(source, 0.0)
+            initial_count = len(snap.get("final_words", []))
+            for w in snap.get("final_words", []):
+                st_time = (w.get("start") or 0.0) + offset
+                end_time = (w.get("end") or 0.0) + offset
+                token = w.get("word") or ""
+                self.retired_words_assemblyai.append({
+                    "source": source,
+                    "word": token,
+                    "start": st_time,
+                    "end": end_time,
+                    "confidence": w.get("confidence"),
+                })
+
+        def _do_retire():
+            try:
+                streamer.close()
+            except Exception:
+                pass
+            final_snap = streamer.snapshot()
+            with self.lock:
+                offset = self.assemblyai_offsets.get(source, 0.0)
+                new_words = final_snap.get("final_words", [])[initial_count:]
+                for w in new_words:
+                    st_time = (w.get("start") or 0.0) + offset
+                    end_time = (w.get("end") or 0.0) + offset
+                    token = w.get("word") or ""
+                    self.retired_words_assemblyai.append({
+                        "source": source,
+                        "word": token,
+                        "start": st_time,
+                        "end": end_time,
+                        "confidence": w.get("confidence"),
+                    })
+                self.assemblyai_offsets[source] = offset + streamer.audio_seconds_sent()
+        t = threading.Thread(target=_do_retire, daemon=True, name=f"assemblyai-close-{source}")
+        t.start()
+        return t
 
     def start_streams(self, sources: Dict[str, int]):
         with self.lock:
@@ -522,19 +600,30 @@ class ProviderManager:
                     res[src] = snap["interim"]
             return res
 
-    def stop_all(self):
+    def stop_all(self, block: bool = True):
+        threads = []
         with self.lock:
             for src, s in list(self.deepgram_streamers.items()):
-                self._retire_deepgram_streamer(src, s)
+                t = self._retire_deepgram_streamer(src, s)
+                if t:
+                    threads.append(t)
             self.deepgram_streamers.clear()
 
             for src, s in list(self.gladia_streamers.items()):
-                self._retire_gladia_streamer(src, s)
+                t = self._retire_gladia_streamer(src, s)
+                if t:
+                    threads.append(t)
             self.gladia_streamers.clear()
 
             for src, s in list(self.assemblyai_streamers.items()):
-                self._retire_assemblyai_streamer(src, s)
+                t = self._retire_assemblyai_streamer(src, s)
+                if t:
+                    threads.append(t)
             self.assemblyai_streamers.clear()
+
+        if block:
+            for t in threads:
+                t.join(timeout=2.0)
 
     def reset(self):
         with self.lock:
@@ -652,17 +741,25 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
                 body = {}
 
             req_lesson_dir = body.get("lesson_dir")
-            lesson_dir = req_lesson_dir or f"audio/lesson_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            student = body.get("student", "")
+            student = (body.get("student") or "").strip()
+            if not req_lesson_dir:
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                slug = lesson_library.slugify_student(student) if student else ""
+                folder_name = f"{slug}_{stamp}" if slug else f"lesson_{stamp}"
+                lesson_dir = f"audio/{folder_name}"
+            else:
+                lesson_dir = req_lesson_dir
             capture_mode = body.get("capture_mode", "audio_worklet")
             sources = body.get("sources", {"student": 48000, "teacher": 48000})
 
             session = get_active_session()
             if session and session.state == "recording":
-                # If the client didn't specify a lesson_dir, or specified the one we already have,
-                # adopt the active session to avoid race conditions with Streamlit's handle_recorder_event.
-                if not req_lesson_dir or session.lesson_dir == req_lesson_dir:
+                # If the client specified the one we already have, or didn't specify a lesson_dir but
+                # the active session matches the requested student, adopt the active session
+                if (req_lesson_dir and session.lesson_dir == req_lesson_dir) or (not req_lesson_dir and (not student or session.student == student)):
                     session.capture_mode = capture_mode
+                    if student and not session.student:
+                        session.student = student
                     for src, rate in sources.items():
                         if src not in session.tracks:
                             session.add_track(src, int(rate))
@@ -685,6 +782,16 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
 
             pm = get_provider_manager()
             pm.start_streams(sources)
+
+            # Ensure lesson.json exists with student metadata immediately
+            try:
+                lesson_library.write_lesson_meta(
+                    lesson_dir,
+                    student=lesson_library.clean_student_name(student),
+                    recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                )
+            except Exception as e:
+                log_event("lesson_meta_write_error", lesson_dir=lesson_dir, error=str(e))
 
             log_event("lesson_started_ingestion", lesson_dir=lesson_dir, student=student, sources=sources)
             self._send_json(200, {"ok": True, "lesson_dir": lesson_dir})

@@ -37,6 +37,8 @@ import hashlib
 import html
 import json
 import math
+import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -728,7 +730,7 @@ def restart_dead_assemblyai_stream(source, sample_rate):
     start_assemblyai_stream(source, sample_rate)
 
 
-def end_all_streams():
+def end_all_streams(autosave=True):
     dg_streamers = st.session_state.deepgram_streamers
     for source in list(dg_streamers):
         _retire_streamer(source, dg_streamers.pop(source), block=True)
@@ -739,7 +741,8 @@ def end_all_streams():
     for source in list(aai_streamers):
         _retire_assemblyai_streamer(source, aai_streamers.pop(source), block=True)
     close_lesson_recorders()
-    autosave_lesson(force=True)
+    if autosave:
+        autosave_lesson(force=True)
 
 
 def handle_audio_chunk(payload):
@@ -893,6 +896,73 @@ def sync_transcript_to_obsidian(lesson_dir, text):
         
         filename = f"{date_str} {student}.md"
         filepath = os.path.join(transcriptions_dir, filename)
+
+        # Content preservation & overwrite safety guards
+        if os.path.exists(filepath):
+            try:
+                with open(filepath, "r", encoding="utf-8") as ef:
+                    existing_text = ef.read()
+            except Exception:
+                existing_text = ""
+                
+            if existing_text:
+                existing_words = len(re.findall(r"\b\w+\b", existing_text))
+                new_words = len(re.findall(r"\b\w+\b", text))
+                
+                existing_has_student = "Student:" in existing_text or "[Student]" in existing_text
+                existing_has_teacher = "Teacher:" in existing_text or "[Teacher]" in existing_text
+                new_has_student = "Student:" in text or "[Student]" in text
+                new_has_teacher = "Teacher:" in text or "[Teacher]" in text
+
+                is_incomplete = False
+                reason = ""
+
+                # 1. Shrunk content guard: if existing file has substantial content,
+                # reject an overwrite that loses more than 25% of the words
+                if existing_words >= 30 and new_words < existing_words * 0.75:
+                    is_incomplete = True
+                    reason = f"word_count_shrunk ({new_words} vs existing {existing_words})"
+
+                # 2. Speaker loss guard: if existing transcript had both speakers,
+                # reject an overwrite that completely dropped one speaker
+                elif existing_has_student and existing_has_teacher and (not new_has_student or not new_has_teacher):
+                    is_incomplete = True
+                    missing = "Teacher" if not new_has_teacher else "Student"
+                    reason = f"missing_speaker_{missing}"
+
+                # 3. Empty content guard
+                elif new_words < 10 and existing_words >= 20:
+                    is_incomplete = True
+                    reason = "new_content_empty"
+
+                if is_incomplete:
+                    log_event(
+                        "obsidian_sync_overwrite_rejected",
+                        filepath=filepath,
+                        reason=reason,
+                        existing_words=existing_words,
+                        new_words=new_words,
+                    )
+                    # Never destroy the original! Save the incomplete version as a sidecar
+                    stem, ext = os.path.splitext(filename)
+                    stamp = datetime.now().strftime("%H%M%S")
+                    sidecar_name = f"{stem} (partial {stamp}){ext}"
+                    sidecar_path = os.path.join(transcriptions_dir, sidecar_name)
+                    with open(sidecar_path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                    return
+
+                # Even when overwrite is allowed (e.g. transcript is growing normally),
+                # always preserve a backup of the existing file in .backups/
+                try:
+                    backup_dir = os.path.join(transcriptions_dir, ".backups")
+                    os.makedirs(backup_dir, exist_ok=True)
+                    backup_path = os.path.join(backup_dir, f"{filename}.bak")
+                    if existing_text != text:
+                        with open(backup_path, "w", encoding="utf-8") as bf:
+                            bf.write(existing_text)
+                except Exception as be:
+                    log_event("obsidian_backup_error", error=str(be))
         
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(text)
@@ -913,6 +983,12 @@ def autosave_lesson(force=False):
     if not consensus_words and not raw_dg and not force:
         return
     turns = group_turns(consensus_words if consensus_words else raw_dg)
+
+    # Safety guard: Never overwrite an existing non-empty transcript with an empty one
+    t_path = lesson_transcript_path(lesson_dir)
+    if not turns and os.path.exists(t_path) and os.path.getsize(t_path) > 100:
+        log_event("autosave_refused_empty", lesson_dir=lesson_dir)
+        return
     deepseek_utts = st.session_state.get("deepseek_utterances") or {}
     if deepseek_utts:
         for t in turns:
@@ -979,6 +1055,10 @@ def ensure_lesson_dir(reason):
     lesson_dir = st.session_state.get("lesson_dir")
     if lesson_dir:
         return lesson_dir
+    active_session = live_runtime.get_active_session()
+    if active_session and active_session.lesson_dir and os.path.isdir(active_session.lesson_dir):
+        st.session_state.lesson_dir = active_session.lesson_dir
+        return active_session.lesson_dir
     lesson_dir = os.path.join(
         AUDIO_DIR, f"recovered_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     )
@@ -1388,8 +1468,10 @@ def run_gladia_prerecorded(audio_path, source):
         raise RuntimeError("GLADIA_API_KEY not set.")
     headers = {"x-gladia-key": api_key}
     
+    ext = os.path.splitext(audio_path)[1].lower()
+    content_type = AUDIO_MIME_TYPES.get(ext, "audio/wav")
     with open(audio_path, "rb") as f:
-        files = {"audio": (os.path.basename(audio_path), f, "audio/wav")}
+        files = {"audio": (os.path.basename(audio_path), f, content_type)}
         response = httpx.post("https://api.gladia.io/v2/upload", headers=headers, files=files, timeout=120.0)
     response.raise_for_status()
     audio_url = response.json()["audio_url"]
@@ -2764,24 +2846,28 @@ def handle_recorder_event(payload):
     if event == "lesson_started":
         st.session_state.lesson_state = "recording"
         st.session_state.lesson_loaded = False
+        req_lesson_dir = payload.get("lesson_dir")
+        student_name = st.session_state.get("student_name") or payload.get("student") or ""
         session = live_runtime.get_active_session()
         if session and session.lesson_dir and os.path.isdir(session.lesson_dir):
             st.session_state.lesson_dir = session.lesson_dir
-            student_name = st.session_state.get("student_name") or ""
-            session.student = student_name
+            if student_name and not session.student:
+                session.student = student_name
             session.write_manifest()
-            
-            # Ensure lesson.json exists so Obsidian sync and history loaders have the metadata
-            try:
-                lesson_library.write_lesson_meta(
-                    session.lesson_dir,
-                    student=lesson_library.clean_student_name(student_name),
-                    recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
-                )
-            except Exception as e:
-                log_event("lesson_meta_write_error", lesson_dir=session.lesson_dir, error=str(e))
+        elif req_lesson_dir and os.path.isdir(req_lesson_dir):
+            st.session_state.lesson_dir = req_lesson_dir
         else:
-            st.session_state.lesson_dir = new_lesson_dir(st.session_state.get("student_name"))
+            st.session_state.lesson_dir = new_lesson_dir(student_name)
+
+        # Ensure lesson.json exists so Obsidian sync and history loaders have the metadata
+        try:
+            lesson_library.write_lesson_meta(
+                st.session_state.lesson_dir,
+                student=lesson_library.clean_student_name(student_name),
+                recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            )
+        except Exception as e:
+            log_event("lesson_meta_write_error", lesson_dir=st.session_state.lesson_dir, error=str(e))
 
         st.session_state.lesson_started_at = datetime.now(timezone.utc)
         st.session_state.lesson_active_seconds = 0
@@ -3652,7 +3738,7 @@ def load_lesson_into_session(lesson_dir):
     words = load_lesson_words(lesson_dir)
     feedback, windows, snapshot = load_lesson_feedback(lesson_dir)
 
-    end_all_streams()
+    end_all_streams(autosave=False)
     st.session_state.lesson_dir = lesson_dir
     st.session_state.lesson_state = "ended"
     st.session_state.lesson_loaded = True
@@ -3743,6 +3829,18 @@ def create_lesson_from_uploads(files, name, speakers_map=None):
         if not spk_files:
             continue
             
+        # Fast path: single file for this speaker.
+        # DO NOT decode, re-encode, or convert to uncompressed WAV!
+        # Write the uploaded bytes directly to preserve compressed formats (ogg, mp3, m4a, etc.).
+        if len(spk_files) == 1:
+            upload = spk_files[0]
+            ext = os.path.splitext(upload.name)[1].lower() or ".wav"
+            target = os.path.join(lesson_dir, f"{speaker}{ext}")
+            with open(target, "wb") as f:
+                f.write(upload.getbuffer())
+            log_event("lesson_upload_saved", path=target, bytes=os.path.getsize(target))
+            continue
+
         combined = None
         for upload in spk_files:
             ext = os.path.splitext(upload.name)[1].lower().lstrip(".")
@@ -3762,6 +3860,10 @@ def create_lesson_from_uploads(files, name, speakers_map=None):
                     f.write(upload.getbuffer())
                 
         if combined is not None:
+            try:
+                combined = combined.set_frame_rate(16000).set_channels(1).set_sample_width(2)
+            except Exception:
+                pass
             target = os.path.join(lesson_dir, f"{speaker}.wav")
             combined.export(target, format="wav")
             log_event("lesson_upload_saved", path=target, bytes=os.path.getsize(target))
@@ -3808,9 +3910,27 @@ def render_load_lesson():
                 "No audio in this folder — the saved transcript can be read and "
                 "synthesised, but not re-transcribed."
             )
-        if st.button("Load lesson", type="primary", disabled=live):
-            load_lesson_into_session(selected)
-            st.rerun()
+        col_load1, col_load2 = st.columns(2)
+        with col_load1:
+            if st.button("Load lesson", type="primary", disabled=live):
+                load_lesson_into_session(selected)
+                st.rerun()
+        with col_load2:
+            pipeline_busy = st.session_state.full_pipeline_future is not None
+            if st.button(
+                "Load & Transcribe (Full Pipeline)",
+                disabled=live or not entry["tracks"] or pipeline_busy,
+                help="Loads this existing lesson and transcribes its audio files directly through the Full Pipeline.",
+            ):
+                load_lesson_into_session(selected)
+                tracks = lesson_library.lesson_tracks(selected)
+                if tracks:
+                    st.session_state.full_pipeline_error = ""
+                    st.session_state.full_pipeline_note = ""
+                    st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
+                        run_full_pipeline_job, selected, dict(tracks)
+                    )
+                st.rerun()
         if st.session_state.get("lesson_loaded") and current == selected:
             st.success(f"Loaded — {len(st.session_state.lesson_words)} words on screen above.")
 
@@ -3877,40 +3997,84 @@ def render_load_lesson():
 
 
 def render_deepgram_batch(lesson_dir, tracks):
-    """Transcribe a loaded lesson's saved audio with the live model.
+    """Transcribe a loaded lesson's saved audio with pre-recorded models.
 
     This is the step that gives an imported lesson everything a live one has:
     both speakers, word-level confidence, and the files the rest of the page
-    reads. Without it a loaded lesson only ever has the student's side.
+    reads.
     """
-    st.markdown("#### Both speakers — Deepgram nova-3 (pre-recorded)")
+    st.markdown("#### Audio Transcription (Pre-recorded)")
     st.caption(
-        "Runs the same model the live lesson uses over the saved student and "
-        "teacher files, and writes the same transcript files. Use it for a lesson "
-        "that was never streamed live, or to redo one whose live socket dropped. "
-        "An existing transcript is kept as words.previous.json."
+        "Transcribe the saved audio tracks for this lesson using the full multi-provider "
+        "pipeline (Deepgram + Gladia + AssemblyAI -> Consensus -> DeepSeek) or Deepgram alone."
     )
-    running = st.session_state.deepgram_batch_future is not None
+    running_dg = st.session_state.deepgram_batch_future is not None
+    running_full = st.session_state.full_pipeline_future is not None
+    any_running = running_dg or running_full
     have_key = bool(os.environ.get("DEEPGRAM_API_KEY"))
     if not lesson_dir:
         st.caption("This file is not in a lesson folder, so there is nothing to pair it with.")
     elif not tracks:
         st.caption("No audio tracks found in this lesson folder.")
     else:
-        st.caption("Will send: " + ", ".join(
+        st.caption("Audio tracks found: " + ", ".join(
             f"{source} ({os.path.basename(path)})" for source, path in sorted(tracks.items())
         ))
     if not have_key:
         st.warning("DEEPGRAM_API_KEY is not set — add it to the environment to enable this.")
-    if st.button(
-        "Transcribe lesson (Deepgram)",
-        disabled=running or not tracks or not have_key,
-        help=None if tracks else "Needs a lesson folder with student and/or teacher audio.",
-    ):
-        start_deepgram_batch(lesson_dir, tracks)
-        st.rerun()
-    if running:
+
+    c_btn1, c_btn2, c_btn3 = st.columns([2, 2, 1])
+    with c_btn1:
+        if st.button(
+            "Transcribe lesson (Full Pipeline)",
+            type="primary",
+            disabled=any_running or not tracks or not have_key,
+            help=None if tracks else "Needs a lesson folder with student and/or teacher audio.",
+            key="btn_full_pipeline_loaded",
+        ):
+            st.session_state.full_pipeline_error = ""
+            st.session_state.full_pipeline_note = ""
+            st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
+                run_full_pipeline_job, lesson_dir, dict(tracks)
+            )
+            st.rerun()
+    with c_btn2:
+        if st.button(
+            "Transcribe lesson (Deepgram only)",
+            disabled=any_running or not tracks or not have_key,
+            help=None if tracks else "Needs a lesson folder with student and/or teacher audio.",
+            key="btn_deepgram_only_loaded",
+        ):
+            start_deepgram_batch(lesson_dir, tracks)
+            st.rerun()
+    with c_btn3:
+        if any_running:
+            if st.button("Cancel / Reset", key="btn_cancel_pipeline"):
+                st.session_state.full_pipeline_future = None
+                st.session_state.deepgram_batch_future = None
+                st.session_state.full_pipeline_error = "Transcription cancelled by user."
+                st.session_state.deepgram_batch_error = ""
+                st.rerun()
+
+    if running_full:
+        status_msg = "Running full pipeline (Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek)..."
+        if lesson_dir:
+            status_path = os.path.join(lesson_dir, "status.txt")
+            if os.path.exists(status_path):
+                try:
+                    with open(status_path, "r", encoding="utf-8") as f:
+                        cs = f.read().strip()
+                        if cs:
+                            status_msg = f"{cs}\n\n(Full pipeline: Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek)"
+                except Exception:
+                    pass
+        st.info(status_msg)
+    if running_dg:
         st.info("Deepgram transcription running... a full lesson takes a few minutes per track.")
+    if st.session_state.full_pipeline_error:
+        st.error(st.session_state.full_pipeline_error)
+    if st.session_state.full_pipeline_note:
+        st.success(st.session_state.full_pipeline_note)
     if st.session_state.deepgram_batch_error:
         st.error(st.session_state.deepgram_batch_error)
     if st.session_state.deepgram_batch_note:
@@ -4496,6 +4660,7 @@ def render_app():
     recorder_value = audio_recorder_component(
         key="audio_recorder",
         disable_start=not bool(st.session_state.get("student_name")),
+        student_name=st.session_state.get("student_name") or "",
     )
     recorder_payload = parse_recorder_value(recorder_value)
     if recorder_payload:

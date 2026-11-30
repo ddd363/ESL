@@ -219,16 +219,25 @@ def clean_student_name(name):
 def load_students(path=STUDENTS_PATH):
     """Saved student names, in the order they should appear in the dropdown.
     
-    Now uses the Obsidian directory as the single source of truth.
+    Uses Obsidian directory as the primary source of truth for the default roster,
+    falling back to or loading from path if specified.
     """
     names = []
-    try:
-        if os.path.exists(OBSIDIAN_STUDENTS_DIR):
+    if path == STUDENTS_PATH and os.path.exists(OBSIDIAN_STUDENTS_DIR):
+        try:
             for entry in os.listdir(OBSIDIAN_STUDENTS_DIR):
                 if os.path.isdir(os.path.join(OBSIDIAN_STUDENTS_DIR, entry)) and not entry.startswith("."):
                     names.append(entry)
-    except OSError:
-        pass
+        except OSError:
+            pass
+    if not names:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if isinstance(payload, dict):
+                names = payload.get("students") or []
+        except Exception:
+            names = []
         
     seen = set()
     ordered = []
@@ -245,7 +254,7 @@ def load_students(path=STUDENTS_PATH):
     if test_entry:
         ordered.remove(test_entry)
         ordered.insert(0, test_entry)
-    else:
+    elif path == STUDENTS_PATH and ordered:
         ordered.insert(0, "Test")
         
     return ordered
@@ -273,11 +282,12 @@ def add_student(name, path=STUDENTS_PATH):
         if existing.lower() == cleaned.lower():
             return roster, existing
     
-    try:
-        student_dir = os.path.join(OBSIDIAN_STUDENTS_DIR, cleaned)
-        os.makedirs(student_dir, exist_ok=True)
-    except OSError:
-        pass
+    if path == STUDENTS_PATH:
+        try:
+            student_dir = os.path.join(OBSIDIAN_STUDENTS_DIR, cleaned)
+            os.makedirs(student_dir, exist_ok=True)
+        except OSError:
+            pass
 
     roster.append(cleaned)
     roster.sort(key=str.lower)
