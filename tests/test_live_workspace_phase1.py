@@ -550,6 +550,8 @@ class BackgroundJobPollingTests(unittest.TestCase):
             picker_student="Bob",
         )
         self.assertIn("Alice", strip_html)
+        # Full lesson folder identifier moved out of permanently visible strip into details popover
+        self.assertNotIn("alice_20261201_080000", strip_html)
         self.assertIn("Next rec: Bob", strip_html)
         self.assertIn("IELTS, Technical English", strip_html)
         self.assertIn("Practice clear transitions", strip_html)
@@ -560,7 +562,127 @@ class BackgroundJobPollingTests(unittest.TestCase):
         self.assertIn('id="live-split-divider"', divider_html)
         self.assertIn('role="separator"', divider_html)
         self.assertIn('aria-orientation="horizontal"', divider_html)
+        self.assertIn('id="live-split-ratio"', divider_html)
+        self.assertIn(">60/40<", divider_html)
         self.assertIn('id="live-split-reset-btn"', divider_html)
+        self.assertIn(">Reset<", divider_html)
+
+    def test_health_evaluator_distinguishes_all_five_conditions_and_escapes_errors(self):
+        identity = {
+            "lesson_key": "lesson:alice",
+            "lesson_name": "alice_20261201_140000",
+            "student": "Alice",
+            "is_draft": False,
+        }
+        healthy_tracks = {
+            "student": {"error": None, "samples": 160000, "bytes": 1024 * 1024},
+            "teacher": {"error": None, "samples": 160000, "bytes": 1024 * 1024},
+        }
+        # 1. All required systems healthy
+        h_ok = live_workspace.evaluate_live_health(
+            lesson_state="recording",
+            tracks_info=healthy_tracks,
+            providers_info=[
+                {"provider": "Deepgram", "track": "student", "active": True, "connecting": False, "error": None, "retries": 0, "events": 5},
+                {"provider": "Deepgram", "track": "teacher", "active": True, "connecting": False, "error": None, "retries": 0, "events": 4},
+            ],
+            identity=identity,
+            picker_student="Bob",
+            autosave_clock="14:05:47",
+            audio_seconds=347.0,
+            audio_mb=2.0,
+        )
+        self.assertEqual(h_ok["level"], "ok")
+        self.assertEqual(h_ok["critical_banner"], "")
+        details_ok = live_workspace.render_live_health_details_html(h_ok)
+        self.assertIn("alice_20261201_140000", details_ok)
+        self.assertIn("Bob", details_ok)
+        self.assertIn("14:05:47", details_ok)
+        self.assertIn("05:47", details_ok)
+
+        # 2. One provider unavailable (Gladia HTTP 402), Deepgram continues for both speakers -> degraded, no extra row
+        h_deg = live_workspace.evaluate_live_health(
+            lesson_state="recording",
+            tracks_info=healthy_tracks,
+            providers_info=[
+                {"provider": "Deepgram", "track": "student", "active": True, "connecting": False, "error": None, "retries": 0, "events": 5},
+                {"provider": "Deepgram", "track": "teacher", "active": True, "connecting": False, "error": None, "retries": 0, "events": 4},
+                {"provider": "Gladia", "track": "student", "active": False, "connecting": False, "error": "HTTP 402 <credits>", "retries": 2, "events": 0},
+                {"provider": "Gladia", "track": "teacher", "active": False, "connecting": False, "error": "HTTP 402", "retries": 2, "events": 0},
+            ],
+            identity=identity,
+        )
+        self.assertEqual(h_deg["level"], "degraded")
+        self.assertEqual(h_deg["critical_banner"], "")
+        self.assertIn("degraded", h_deg["summary"].lower())
+        gladia_rows = [r for r in h_deg["provider_rows"] if r["provider"] == "Gladia"]
+        self.assertTrue(all(r["state"] == "error" for r in gladia_rows))
+        details_deg = live_workspace.render_live_health_details_html(h_deg)
+        self.assertIn("HTTP 402 &lt;credits&gt;", details_deg)
+        self.assertNotIn("<credits>", details_deg)
+
+        # 3. One speaker track has no active ASR -> track_down + critical banner
+        h_trk = live_workspace.evaluate_live_health(
+            lesson_state="recording",
+            tracks_info=healthy_tracks,
+            providers_info=[
+                {"provider": "Deepgram", "track": "student", "active": False, "connecting": False, "error": "WS 1006", "retries": 3, "events": 0},
+                {"provider": "Deepgram", "track": "teacher", "active": True, "connecting": False, "error": None, "retries": 0, "events": 4},
+            ],
+            identity=identity,
+        )
+        self.assertEqual(h_trk["level"], "track_down")
+        self.assertEqual(h_trk["affected_tracks"], ["student"])
+        self.assertIn("Student", h_trk["critical_banner"])
+
+        # 4. Transcription stopped on both tracks -> asr_stopped + critical banner
+        h_stop = live_workspace.evaluate_live_health(
+            lesson_state="recording",
+            tracks_info=healthy_tracks,
+            providers_info=[
+                {"provider": "Deepgram", "track": "student", "active": False, "connecting": False, "error": "timeout", "retries": 3, "events": 0},
+                {"provider": "Deepgram", "track": "teacher", "active": False, "connecting": False, "error": "timeout", "retries": 3, "events": 0},
+            ],
+            identity=identity,
+        )
+        self.assertEqual(h_stop["level"], "asr_stopped")
+        self.assertIn("Transcription stopped", h_stop["critical_banner"])
+
+        # 5. Audio saving failed -> save_error + critical banner
+        bad_tracks = {
+            "student": {"error": "ENOSPC", "samples": 16000, "bytes": 0},
+            "teacher": {"error": None, "samples": 16000, "bytes": 1000},
+        }
+        h_save = live_workspace.evaluate_live_health(
+            lesson_state="recording",
+            tracks_info=bad_tracks,
+            providers_info=[
+                {"provider": "Deepgram", "track": "student", "active": True, "connecting": False, "error": None, "retries": 0, "events": 5},
+                {"provider": "Deepgram", "track": "teacher", "active": True, "connecting": False, "error": None, "retries": 0, "events": 4},
+            ],
+            identity=identity,
+        )
+        self.assertEqual(h_save["level"], "save_error")
+        self.assertIn("Audio save failed", h_save["critical_banner"])
+        self.assertIn('role="alert"', live_workspace.render_live_critical_banner_html(h_save))
+
+    def test_stable_turn_ids_and_concise_feedback_placeholder(self):
+        turns = [
+            {"source": "teacher", "start": 1.24, "text": "First turn."},
+            {"source": "student", "start": 1.24, "text": "Overlap turn."},
+            {"source": "student", "start": 1.24, "text": "Same bucket turn."},
+        ]
+        html_t = live_workspace.render_live_transcript_html(
+            turns=turns, interim=None, lesson_key="lesson:test", copy_markdown="md"
+        )
+        self.assertIn('data-turn-id="teacher:12"', html_t)
+        self.assertIn('data-turn-id="student:12"', html_t)
+        self.assertIn('data-turn-id="student:12:1"', html_t)
+        self.assertIn('data-turn-start="1.24"', html_t)
+
+        html_fb_empty = live_workspace.render_live_ai_feedback_html(items=None)
+        self.assertIn("Live monitoring not yet enabled.", html_fb_empty)
+        self.assertNotIn("Phase 1 workspace active", html_fb_empty)
 
 
 class AppTestRoundTripTests(unittest.TestCase):

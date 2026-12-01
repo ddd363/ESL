@@ -3138,48 +3138,87 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         if hide_load_dock
         else ""
     )
+    # Streamlit 1.54.0 internal DOM layout bridge (scoped exclusively to Live teaching).
+    # Isolates all data-testid selectors for Streamlit's wrapper chain:
+    # stAppViewContainer -> stMain -> stMainBlockContainer -> stVerticalBlock ->
+    # stLayoutWrapper -> .st-key-workspace_main -> panel wrappers.
     live_viewport_css = """
+        /* === Streamlit 1.54.0 Live-view viewport lock === */
+        html:not(.live-short-fallback),
+        html:not(.live-short-fallback) body,
+        html:not(.live-short-fallback) [data-testid="stAppViewContainer"],
+        html:not(.live-short-fallback) [data-testid="stMain"] {
+            height: 100dvh !important;
+            max-height: 100dvh !important;
+            overflow: hidden !important;
+            overscroll-behavior: none !important;
+        }
         header[data-testid="stHeader"],
         header[data-testid="stHeader"] [data-testid="stToolbar"],
         header[data-testid="stHeader"] .stAppToolbar {
-            height: 1.75rem !important;
-            min-height: 1.75rem !important;
-            max-height: 1.75rem !important;
+            height: 18px !important;
+            min-height: 18px !important;
+            max-height: 18px !important;
             padding-top: 0 !important;
             padding-bottom: 0 !important;
             background: transparent !important;
             overflow: hidden !important;
+            pointer-events: none !important;
+        }
+        header[data-testid="stHeader"] button,
+        header[data-testid="stHeader"] a {
+            pointer-events: auto !important;
+        }
+        /* Keep Context popover below Row 2 recording controls and bounded within viewport */
+        [data-testid="stPopoverBody"] {
+            margin-top: 36px !important;
+            max-height: calc(100dvh - 102px) !important;
+            overflow-y: auto !important;
+            overscroll-behavior: contain !important;
+        }
+        header[data-testid="stHeader"] [data-testid="stToolbar"] button,
+        header[data-testid="stHeader"] [data-testid="stStatusWidget"] {
+            transform: scale(0.8);
+            transform-origin: right center;
         }
         [data-testid="stMainBlockContainer"] {
             height: 100dvh !important;
             max-height: 100dvh !important;
             max-width: 100% !important;
-            padding: 1.95rem 0.65rem 0.35rem 0.65rem !important;
+            padding: 19px 6px 2px 6px !important;
             box-sizing: border-box !important;
             display: flex !important;
             flex-direction: column !important;
-            overflow-x: hidden !important;
-            overflow-y: auto !important;
+            overflow: hidden !important;
+            overscroll-behavior: none !important;
         }
         [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
-            flex: 1 1 auto !important;
+            flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
             display: flex !important;
             flex-direction: column !important;
-            gap: 0.22rem !important;
+            gap: 2px !important;
         }
         [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > * {
             flex: 0 0 auto;
+            min-width: 0;
         }
-        /* Cancel Streamlit's -1rem bottom margin on markdown containers inside fixed chrome */
+        /* Eliminate Streamlit's default markdown bottom margin inside the fixed Live shell */
+        .st-key-shared_header [data-testid="stMarkdownContainer"],
         .st-key-status_host [data-testid="stMarkdownContainer"],
         .st-key-workspace_main [data-testid="stMarkdownContainer"] {
             margin-bottom: 0 !important;
         }
+        .st-key-shared_header [data-testid="stMarkdownContainer"] p,
+        .st-key-status_host [data-testid="stMarkdownContainer"] p,
+        .st-key-workspace_main [data-testid="stMarkdownContainer"] p {
+            margin: 0 !important;
+        }
+        /* Hide zero-height utility hosts (style tag, background watcher, hidden load dock) */
         [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(style),
         .st-key-bg_watcher_host,
-        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-bg_watcher_host) {
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-bg_watcher_host),
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-full_tools_load_dock) {
             position: absolute !important;
             height: 0 !important;
             min-height: 0 !important;
@@ -3188,11 +3227,19 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             overflow: hidden !important;
             pointer-events: none !important;
         }
-        /* Flex chain: stMainBlockContainer -> stVerticalBlock -> stLayoutWrapper -> .st-key-workspace_main */
+        /* Collapse empty fragment slots and gaps inside status_host so healthy state adds 0px */
+        .st-key-status_host [data-testid="stVerticalBlock"],
+        .st-key-status_host [data-testid="stElementContainer"] {
+            gap: 2px !important;
+            margin-bottom: 0 !important;
+        }
+        .st-key-status_host [data-testid="stVerticalBlock"] > *:not(:has(div, button, p, span, a)) {
+            display: none !important;
+        }
+        /* Single authoritative two-panel flex chain */
         [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-workspace_main) {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: auto !important;
             display: flex !important;
             flex-direction: column !important;
             overflow: hidden !important;
@@ -3200,17 +3247,14 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .st-key-workspace_main {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
             display: flex !important;
             flex-direction: column !important;
             gap: 0 !important;
             overflow: hidden !important;
         }
-        /* Direct children of .st-key-workspace_main are stLayoutWrapper elements wrapping each panel */
         .st-key-workspace_main > *:has(.st-key-live_transcript_panel) {
             flex: var(--live-split-top, 600) 1 0 !important;
-            min-height: 110px !important;
-            height: auto !important;
+            min-height: 76px !important;
             display: flex !important;
             flex-direction: column !important;
             overflow: hidden !important;
@@ -3218,7 +3262,6 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .st-key-live_transcript_panel {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
             display: flex !important;
             flex-direction: column !important;
             gap: 0 !important;
@@ -3228,13 +3271,11 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .st-key-live_divider_host {
             flex: 0 0 auto !important;
             min-height: 0 !important;
-            height: auto !important;
             gap: 0 !important;
         }
         .st-key-workspace_main > *:has(.st-key-live_feedback_panel) {
             flex: var(--live-split-bottom, 400) 1 0 !important;
-            min-height: 86px !important;
-            height: auto !important;
+            min-height: 68px !important;
             display: flex !important;
             flex-direction: column !important;
             overflow: hidden !important;
@@ -3242,23 +3283,25 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .st-key-live_feedback_panel {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
             display: flex !important;
             flex-direction: column !important;
             gap: 0 !important;
             overflow: hidden !important;
         }
-        /* Keep stationary panel headers fixed-height and stretch every wrapper down to the scroll panes */
-        .st-key-live_transcript_panel > *:has(.live-panel-bar),
-        .st-key-live_feedback_panel > *:has(.live-panel-bar) {
+        .st-key-live_transcript_panel > *:has(.live-panel-bar) {
             flex: 0 0 auto !important;
-            height: auto !important;
         }
         .st-key-live_transcript_panel *:has(#live-transcript-pane),
-        .st-key-live_feedback_panel *:has(#live-feedback-pane) {
+        .st-key-live_feedback_panel *:has(.live-feedback-shell) {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .live-feedback-shell {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
             display: flex !important;
             flex-direction: column !important;
             overflow: hidden !important;
@@ -3266,73 +3309,262 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .live-transcript-pane, .live-feedback-pane {
             flex: 1 1 0 !important;
             min-height: 0 !important;
-            height: 100% !important;
             max-height: none !important;
             box-sizing: border-box !important;
         }
-        @media (max-height: 540px) {
-            header[data-testid="stHeader"],
-            header[data-testid="stHeader"] [data-testid="stToolbar"],
-            header[data-testid="stHeader"] .stAppToolbar {
-                height: 1.4rem !important;
-                min-height: 1.4rem !important;
-                max-height: 1.4rem !important;
+        /* Deliberate fallback for exceptionally short viewports (<= 320px height or insufficient space) */
+        @media (max-height: 320px) {
+            html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stMainBlockContainer"] {
+                height: auto !important;
+                max-height: none !important;
+                overflow-y: auto !important;
+                overflow-x: hidden !important;
             }
-            [data-testid="stMainBlockContainer"] {
-                padding: 1.55rem 0.5rem 0.25rem 0.5rem !important;
-            }
-            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
-                gap: 0.14rem !important;
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"],
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-workspace_main),
+            .st-key-workspace_main {
+                flex: 0 0 auto !important;
+                overflow: visible !important;
             }
             .st-key-workspace_main > *:has(.st-key-live_transcript_panel) {
-                min-height: 96px !important;
+                flex: 0 0 auto !important;
+                height: 165px !important;
+                min-height: 140px !important;
             }
             .st-key-workspace_main > *:has(.st-key-live_feedback_panel) {
-                min-height: 76px !important;
+                flex: 0 0 auto !important;
+                height: 125px !important;
+                min-height: 110px !important;
             }
         }
+        html.live-short-fallback,
+        html.live-short-fallback body,
+        html.live-short-fallback [data-testid="stAppViewContainer"],
+        html.live-short-fallback [data-testid="stMain"],
+        html.live-short-fallback [data-testid="stMainBlockContainer"] {
+            height: auto !important;
+            max-height: none !important;
+            overflow-y: auto !important;
+            overflow-x: hidden !important;
+        }
+        html.live-short-fallback [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"],
+        html.live-short-fallback [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-workspace_main),
+        html.live-short-fallback .st-key-workspace_main {
+            flex: 0 0 auto !important;
+            overflow: visible !important;
+        }
+        html.live-short-fallback .st-key-workspace_main > *:has(.st-key-live_transcript_panel) {
+            flex: 0 0 auto !important;
+            height: 165px !important;
+            min-height: 140px !important;
+        }
+        html.live-short-fallback .st-key-workspace_main > *:has(.st-key-live_feedback_panel) {
+            flex: 0 0 auto !important;
+            height: 125px !important;
+            min-height: 110px !important;
+        }
     """ if is_live_view else """
-        .block-container { padding-top: 3.4rem; padding-bottom: 1.5rem; overflow-x: hidden; }
+        .block-container { padding-top: 3.1rem; padding-bottom: 1.5rem; overflow-x: hidden; }
     """
     st.markdown(
         """
         <style>
-        /* Compact shared toolbar row stays horizontal even at narrow widths (420px+) */
-        .st-key-shared_header [data-testid="stVerticalBlock"] { gap: 0.2rem !important; }
+        /* Row 1 compact shared toolbar: guaranteed single row at 352px+ */
+        .st-key-shared_header [data-testid="stVerticalBlock"] { gap: 2px !important; }
         .st-key-shared_header [data-testid="stHorizontalBlock"] {
             flex-direction: row !important;
-            flex-wrap: wrap !important;
+            flex-wrap: nowrap !important;
             align-items: center !important;
-            gap: 0.35rem !important;
+            gap: 4px !important;
+        }
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            min-width: 0 !important;
+            width: auto !important;
         }
         .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(1) {
-            flex: 1 1 150px !important;
-            min-width: 120px !important;
-            width: auto !important;
+            flex: 1 1 0 !important;
+            min-width: 64px !important;
         }
-        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2) {
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2),
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3),
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(4) {
             flex: 0 0 auto !important;
-            min-width: 84px !important;
-            width: auto !important;
         }
-        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3) {
-            flex: 0 0 auto !important;
-            min-width: 90px !important;
-            width: auto !important;
-        }
-        .st-key-shared_header button, .st-key-shared_header [data-testid="stPopover"] > button {
-            min-height: 32px !important;
-            padding: 0.2rem 0.6rem !important;
-            font-size: 0.82rem !important;
+        .st-key-shared_header button,
+        .st-key-shared_header [data-testid="stPopover"] > button {
+            height: 30px !important;
+            min-height: 30px !important;
+            max-height: 30px !important;
+            padding: 0 7px !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+            line-height: 1 !important;
             white-space: nowrap !important;
+            border-radius: 6px !important;
+        }
+        .st-key-shared_header button p,
+        .st-key-shared_header [data-testid="stPopover"] > button p {
+            font-size: inherit !important;
+            font-weight: inherit !important;
+            line-height: 1 !important;
+            margin: 0 !important;
+        }
+        .st-key-shared_header [data-testid="stPopover"] > button svg {
+            width: 12px !important;
+            height: 12px !important;
+            margin-left: 1px !important;
         }
         .st-key-shared_header [data-baseweb="select"] > div {
-            min-height: 32px !important;
-            font-size: 0.84rem !important;
+            min-height: 30px !important;
+            height: 30px !important;
+            font-size: 12.5px !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            align-items: center !important;
+            border-radius: 6px !important;
         }
+        .st-key-shared_header [data-baseweb="select"] > div > div:first-child {
+            padding: 0 2px 0 7px !important;
+            min-width: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            overflow: hidden !important;
+        }
+        .st-key-shared_header [data-baseweb="select"] > div > div:first-child > div {
+            line-height: 1.2 !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+        }
+        .st-key-shared_header [data-baseweb="select"] span,
+        .st-key-shared_header [data-baseweb="select"] div[value] {
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+        }
+        /* Compact Row 1 Health/ASR indicator button */
+        .live-health-btn {
+            height: 30px;
+            padding: 0 7px;
+            border-radius: 6px;
+            border: 1px solid #d0d5dd;
+            background: #ffffff;
+            color: #344054;
+            font-size: 12px;
+            font-weight: 700;
+            line-height: 1;
+            white-space: nowrap;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            box-sizing: border-box;
+        }
+        .live-health-btn:hover { background: #f9fafb; border-color: #98a2b3; color: #101828; }
+        .live-health-btn:focus-visible { outline: 2px solid #175cd3; outline-offset: 1px; }
+        .live-health-btn[aria-expanded="true"] { border-color: #175cd3; box-shadow: 0 0 0 1px #175cd3; }
+        .live-health-dot {
+            width: 7px; height: 7px; border-radius: 999px; flex: 0 0 auto;
+            background: #98a2b3;
+        }
+        .live-health-btn.level-ok { background: #ecfdf3; border-color: #a6f4c5; color: #067647; }
+        .live-health-btn.level-ok .live-health-dot { background: #12b76a; }
+        .live-health-btn.level-idle { background: #f8fafc; border-color: #d0d5dd; color: #475467; }
+        .live-health-btn.level-idle .live-health-dot { background: #98a2b3; }
+        .live-health-btn.level-degraded { background: #fffaeb; border-color: #fec84b; color: #b54708; }
+        .live-health-btn.level-degraded .live-health-dot { background: #f79009; }
+        .live-health-btn.level-track_down { background: #fef3f2; border-color: #fda29b; color: #b42318; }
+        .live-health-btn.level-track_down .live-health-dot { background: #f04438; }
+        .live-health-btn.level-asr_stopped,
+        .live-health-btn.level-save_error { background: #d92d20; border-color: #b42318; color: #ffffff; }
+        .live-health-btn.level-asr_stopped .live-health-dot,
+        .live-health-btn.level-save_error .live-health-dot { background: #ffffff; }
+
+        /* Persistent single-line critical banner (ONLY for save_error, asr_stopped, track_down) */
+        .live-critical-banner {
+            width: 100%;
+            display: flex; align-items: center; gap: 6px;
+            padding: 3px 8px;
+            border-radius: 6px;
+            font-size: 11.5px; font-weight: 700; line-height: 1.3;
+            text-align: left; cursor: pointer;
+            box-sizing: border-box;
+        }
+        .live-critical-banner.level-track_down {
+            background: #fef3f2; border: 1px solid #fecdca; color: #b42318;
+        }
+        .live-critical-banner.level-asr_stopped,
+        .live-critical-banner.level-save_error {
+            background: #b42318; border: 1px solid #912018; color: #ffffff;
+        }
+        .live-critical-icon {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 15px; height: 15px; border-radius: 999px; flex: 0 0 auto;
+            font-size: 10.5px; font-weight: 800;
+            background: rgba(255,255,255,0.22);
+        }
+        .live-critical-banner.level-track_down .live-critical-icon {
+            background: #d92d20; color: #ffffff;
+        }
+        .live-critical-text {
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+        }
+
+        /* Floating Health Diagnostics Popover (parent-mounted, zero layout shift) */
+        .live-health-popover {
+            position: fixed;
+            z-index: 999991;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+            display: flex; flex-direction: column; overflow: hidden;
+            font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            color: #1d2939;
+        }
+        .live-health-popover[hidden] { display: none !important; }
+        .hp-summary {
+            padding: 6px 8px; border-radius: 6px; font-size: 12px; font-weight: 600;
+            margin-bottom: 8px; line-height: 1.35;
+        }
+        .hp-summary.level-ok { background: #ecfdf3; color: #067647; border: 1px solid #a6f4c5; }
+        .hp-summary.level-idle { background: #f8fafc; color: #344054; border: 1px solid #e4e7ec; }
+        .hp-summary.level-degraded { background: #fffaeb; color: #b54708; border: 1px solid #fec84b; }
+        .hp-summary.level-track_down,
+        .hp-summary.level-asr_stopped,
+        .hp-summary.level-save_error { background: #fef3f2; color: #b42318; border: 1px solid #fecdca; }
+        .hp-section { margin-bottom: 8px; }
+        .hp-section:last-child { margin-bottom: 0; }
+        .hp-section-title {
+            font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.04em; color: #475467; margin-bottom: 4px;
+        }
+        .hp-kv-grid { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+        .hp-kv { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+        .hp-kv span { color: #475467; }
+        .hp-kv strong, .hp-kv code { color: #101828; font-size: 11.5px; text-align: right; word-break: break-all; }
+        .hp-kv strong.hp-next { color: #175cd3; }
+        .hp-prov-item { padding: 4px 0; border-top: 1px solid #f2f4f7; }
+        .hp-prov-item:first-of-type { border-top: 0; }
+        .hp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+        .hp-row-name { font-weight: 600; color: #1d2939; }
+        .hp-row-meta { margin-left: auto; font-size: 11px; color: #667085; }
+        .hp-badge {
+            font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px;
+        }
+        .hp-badge.ok { background: #ecfdf3; color: #067647; }
+        .hp-badge.warn { background: #fffaeb; color: #b54708; }
+        .hp-badge.err { background: #fef3f2; color: #b42318; }
+        .hp-badge.idle { background: #f2f4f7; color: #475467; }
+        .hp-row-err {
+            font-size: 11px; color: #b42318; background: #fef3f2;
+            padding: 2px 6px; border-radius: 4px; margin-top: 3px; word-break: break-word;
+        }
+
         .st-key-recorder_host [data-testid="stVerticalBlock"],
         .st-key-status_host [data-testid="stVerticalBlock"] {
-            gap: 0.15rem !important;
+            gap: 2px !important;
         }
         .st-key-recorder_host iframe {
             display: block !important;
@@ -3341,7 +3573,7 @@ def render_styles(is_live_view=False, hide_load_dock=False):
 
         .lesson-status {
             display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
-            font-size: 0.78rem; color: #596273; margin: 0; line-height: 1.3;
+            font-size: 0.78rem; color: #475467; margin: 0; line-height: 1.3;
         }
         .lesson-status .state {
             font-weight: 700; padding: 1px 8px; border-radius: 999px; font-size: 0.74rem;
@@ -3358,25 +3590,26 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             background: #eff4ff; color: #175cd3; padding: 0 6px; border-radius: 999px; font-weight: 600;
         }
 
-        /* Always-visible compact Lesson context strip (keeps objective & notes in browser DOM) */
+        /* Compact always-visible Lesson context strip (preserves proven ChatGPT DOM extraction) */
         .live-context-strip {
-            border: 1px solid #e0e5ec; border-radius: 7px;
-            padding: 3px 8px; background: #f8fafc;
-            font-size: 0.77rem; line-height: 1.35; color: #344054;
-            max-height: 28px; overflow-y: auto; overflow-x: hidden;
+            border: 1px solid #e0e5ec; border-radius: 6px;
+            padding: 1px 7px; background: #f8fafc;
+            font-size: 11.5px; line-height: 1.4; color: #344054;
+            max-height: 20px; overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
+            box-sizing: border-box;
         }
         .live-context-strip:focus-visible { outline: 2px solid #175cd3; outline-offset: 1px; }
         .ctx-strip-primary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .ctx-strip-sep { color: #98a2b3; margin: 0 4px; }
-        .ctx-strip-muted { color: #667085; }
+        .ctx-strip-sep { color: #667085; margin: 0 3px; }
+        .ctx-strip-muted { color: #475467; }
         .ctx-strip-next {
             background: #eff4ff; color: #175cd3; border-radius: 999px;
-            padding: 0 6px; font-size: 0.72rem; font-weight: 600; margin-left: 4px;
+            padding: 0 5px; font-size: 10.5px; font-weight: 700; margin-left: 3px;
         }
         .ctx-strip-detail {
-            margin-top: 3px; padding-top: 3px; border-top: 1px dashed #e4e7ec;
-            white-space: normal; word-break: break-word; font-size: 0.75rem; color: #475467;
+            margin-top: 2px; padding-top: 2px; border-top: 1px dashed #e4e7ec;
+            white-space: normal; word-break: break-word; font-size: 11px; color: #475467;
         }
 
         /* Popover Lesson Context card */
@@ -3397,7 +3630,7 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .ctx-objective-row { margin-bottom: 5px; word-break: break-word; }
         .ctx-muted { color: #667085; font-style: italic; font-size: 0.8rem; }
         .ctx-notes-box {
-            max-height: 150px; overflow-y: auto; overflow-x: hidden;
+            max-height: 140px; overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
             border-top: 1px solid #e4e7ec; padding-top: 5px; margin-top: 4px;
             font-size: 0.8rem; color: #344054;
@@ -3412,58 +3645,82 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         /* Stationary Panel Headers & Scrollable Bodies */
         .live-panel-bar {
             display: flex; justify-content: space-between; align-items: center;
-            gap: 6px; flex-wrap: wrap;
-            padding: 3px 8px;
+            gap: 6px; flex-wrap: nowrap;
+            min-height: 24px;
+            padding: 2px 7px;
             background: #f2f4f7;
-            border: 1px solid #d8dee6; border-bottom: 0;
-            border-radius: 8px 8px 0 0;
+            border: 1px solid #d0d5dd; border-bottom: 0;
+            border-radius: 7px 7px 0 0;
+            flex: 0 0 auto;
         }
         .live-panel-title {
-            font-size: 0.84rem; font-weight: 700; color: #1d2939; margin: 0;
-            display: inline-flex; align-items: center; gap: 6px;
+            font-size: 12px; font-weight: 700; color: #1d2939; margin: 0;
+            display: inline-flex; align-items: center; gap: 5px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
         }
         .live-panel-actions {
-            display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap;
+            display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; flex: 0 0 auto;
         }
         .live-toolbar-btn {
             background: #ffffff; border: 1px solid #d0d5dd; border-radius: 5px;
-            padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: #344054;
+            padding: 1px 7px; font-size: 11.5px; font-weight: 600; color: #344054;
             cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
-            line-height: 1.4;
-            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            line-height: 1.35; white-space: nowrap;
+            transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
         }
         .live-toolbar-btn:hover { background: #f9fafb; border-color: #98a2b3; color: #101828; }
         .live-toolbar-btn:focus-visible { outline: 2px solid #175cd3; outline-offset: 1px; }
-        .live-toolbar-btn.is-following { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
+        .live-toolbar-btn.is-following { background: #ecfdf3; border-color: #6ce9a6; color: #067647; }
         .live-toolbar-btn.is-paused { background: #fffaeb; border-color: #fec84b; color: #b54708; }
-        .live-toolbar-btn.copied { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
+        .live-toolbar-btn.copied { background: #ecfdf3; border-color: #6ce9a6; color: #067647; }
 
         .live-scroll-pane {
-            border: 1px solid #d8dee6; border-radius: 0 0 8px 8px;
-            padding: 8px 11px; background: #fbfcfd;
+            border: 1px solid #d0d5dd; border-radius: 0 0 7px 7px;
+            padding: 6px 9px; background: #ffffff;
             overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
             word-wrap: break-word; overflow-wrap: anywhere;
             user-select: text;
         }
         .live-scroll-pane:focus-visible { outline: 2px solid #175cd3; outline-offset: -2px; }
-        .live-empty-state { color: #667085; font-size: 0.84rem; line-height: 1.45; }
+        .live-empty-state { color: #475467; font-size: 13px; line-height: 1.45; }
 
-        .live-turn { margin: 0 0 4px 0 !important; line-height: 1.4 !important; font-size: 0.87rem; }
-        .live-turn .ts { font-size: 0.73rem !important; margin-right: 5px !important; }
-        .live-turn .speaker { margin-right: 4px !important; }
+        /* Readable, high-contrast Live transcript typography */
+        .live-turn {
+            margin: 0 0 5px 0 !important;
+            padding: 0 0 4px 0;
+            border-bottom: 1px solid #f2f4f7;
+            line-height: 1.42 !important;
+            font-size: 13.5px;
+        }
+        .live-turn:last-child { border-bottom: 0; margin-bottom: 0 !important; padding-bottom: 0; }
+        .live-turn .ts {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-variant-numeric: tabular-nums;
+            font-size: 11.5px !important;
+            color: #475467 !important;
+            margin-right: 5px !important;
+        }
+        .live-turn .speaker { font-weight: 700; margin-right: 4px !important; }
+        .live-turn.student .speaker { color: #0f5743; }
+        .live-turn.student .text { color: #101828; }
+        .live-turn.teacher .speaker { color: #175cd3; }
+        .live-turn.teacher .text { color: #344054; }
         .live-turn.interim {
-            border-left: 3px dashed #98a2b3;
+            border-left: 3px dashed #667085;
+            border-bottom: 0;
             background: #f2f4f7;
             padding: 3px 7px;
             border-radius: 4px;
+            margin-top: 3px !important;
         }
-        .live-interim-badge { font-weight: 700; color: #475467 !important; }
+        .live-turn.interim .text { color: #475467; font-style: italic; }
+        .live-interim-badge { font-weight: 700; color: #344054 !important; }
 
-        /* Adjustable horizontal divider */
+        /* Adjustable horizontal divider with truthful ratio readout + separate Reset */
         .live-split-divider {
-            height: 11px;
-            display: flex; align-items: center; justify-content: center; gap: 8px;
+            height: 14px;
+            display: flex; align-items: center; justify-content: center; gap: 7px;
             cursor: row-resize;
             user-select: none;
             position: relative;
@@ -3472,48 +3729,42 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .live-split-divider.dragging .live-split-grip,
         .live-split-divider:focus-visible .live-split-grip {
             background: #175cd3;
-            width: 56px;
+            width: 44px;
         }
         .live-split-divider:focus-visible { outline: 2px solid #175cd3; outline-offset: -1px; border-radius: 4px; }
         .live-split-grip {
-            width: 38px; height: 4px; border-radius: 999px;
-            background: #cbd5e1;
+            width: 30px; height: 3px; border-radius: 999px;
+            background: #98a2b3;
             transition: background 0.12s ease, width 0.12s ease;
+        }
+        .live-split-ratio {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-variant-numeric: tabular-nums;
+            font-size: 10.5px; font-weight: 700; color: #475467;
+            line-height: 1;
         }
         .live-split-reset-btn {
             font-size: 10.5px; font-weight: 700;
-            padding: 0 6px; height: 16px; line-height: 14px;
+            padding: 0 6px; height: 15px; line-height: 13px;
             border: 1px solid #cbd5e1; border-radius: 999px;
-            background: #ffffff; color: #475467; cursor: pointer;
+            background: #ffffff; color: #344054; cursor: pointer;
         }
         .live-split-reset-btn[hidden] { display: none !important; }
         .live-split-reset-btn:hover { background: #eff4ff; border-color: #84adff; color: #175cd3; }
 
-        /* Compact Live AI feedback cards */
-        .live-ai-status-banner {
-            display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-            font-size: 0.78rem; color: #344054;
-            padding: 5px 8px; border-radius: 6px;
-            background: #f2f4f7; border: 1px solid #e4e7ec;
-            margin-bottom: 6px;
-        }
-        .live-ai-badge {
-            font-size: 0.66rem; font-weight: 700; text-transform: uppercase;
-            letter-spacing: 0.04em; padding: 1px 6px; border-radius: 999px;
-            background: #dbeafe; color: #1d4ed8;
-        }
-        .live-ai-placeholder { font-size: 0.8rem; color: #667085; line-height: 1.4; }
+        /* Compact Live feedback placeholder & fixture cards */
+        .live-ai-placeholder { font-size: 13px; color: #475467; line-height: 1.4; }
         .live-ai-cards { display: flex; flex-direction: column; gap: 5px; }
         .live-ai-card {
             border: 1px solid #e4e7ec; border-radius: 6px; padding: 5px 8px;
-            background: #ffffff; font-size: 0.8rem; line-height: 1.35;
+            background: #fbfcfd; font-size: 12.5px; line-height: 1.38;
         }
         .live-ai-card.priority-high { border-left: 3px solid #d92d20; }
         .ai-card-header { display: flex; gap: 5px; align-items: center; margin-bottom: 2px; }
-        .ai-card-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; color: #667085; }
-        .ai-card-cat { font-weight: 700; font-size: 0.7rem; text-transform: uppercase; color: #175cd3; }
-        .ai-card-snippet { font-style: italic; color: #667085; margin-bottom: 2px; font-size: 0.77rem; }
-        .ai-card-body { color: #1d2939; }
+        .ai-card-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #475467; }
+        .ai-card-cat { font-weight: 700; font-size: 11px; text-transform: uppercase; color: #175cd3; }
+        .ai-card-snippet { font-style: italic; color: #475467; margin-bottom: 2px; font-size: 12px; }
+        .ai-card-body { color: #101828; }
         .ai-card-action { color: #0f5743; font-weight: 600; margin-top: 2px; }
 
         /* Floating Microphone Settings Popover (parent-mounted, zero layout shift) */
@@ -3533,18 +3784,18 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .mic-settings-popover[hidden] { display: none !important; }
         .mic-popover-header {
             display: flex; align-items: center; justify-content: space-between;
-            padding: 8px 12px;
+            padding: 7px 10px;
             background: #f8fafc; border-bottom: 1px solid #e4e7ec;
             flex: 0 0 auto;
         }
-        .mic-popover-title { font-size: 13px; font-weight: 700; color: #1d2939; }
+        .mic-popover-title { font-size: 12.5px; font-weight: 700; color: #1d2939; }
         .mic-popover-close {
             background: #ffffff; border: 1px solid #d0d5dd; border-radius: 5px;
-            padding: 2px 8px; font-size: 12px; font-weight: 600; color: #344054; cursor: pointer;
+            padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: #344054; cursor: pointer;
         }
         .mic-popover-close:hover { background: #f2f4f7; color: #101828; }
         .mic-popover-body {
-            padding: 10px 12px;
+            padding: 9px 10px;
             overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
             flex: 1 1 auto;
@@ -3556,7 +3807,7 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         }
         .mic-popover-grid {
             display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-            gap: 10px;
+            gap: 8px;
         }
         .mic-party-card {
             display: flex; flex-direction: column; gap: 5px;
@@ -3571,23 +3822,26 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             text-overflow: ellipsis;
         }
         .mic-loopback-label { font-size: 12px; color: #344054; display: flex; align-items: center; gap: 5px; }
-        .mic-mode-hint { font-size: 11px; color: #667085; }
+        .mic-mode-hint { font-size: 11px; color: #475467; }
         .mic-mode-hint.loopback { color: #0f5743; font-weight: 600; }
         .mic-waveforms-grid {
             display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 8px; margin-top: 10px;
+            gap: 8px; margin-top: 8px;
         }
         .mic-wave-card { display: flex; flex-direction: column; gap: 3px; }
         .mic-wave-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #475467; letter-spacing: 0.04em; }
-        .mic-wave-card canvas { width: 100%; height: 48px; border-radius: 6px; background: #eef3f2; }
+        .mic-wave-card canvas { width: 100%; height: 44px; border-radius: 6px; background: #eef3f2; }
 
-        @media (max-width: 580px) {
-            .live-panel-bar { padding: 2px 6px; }
-            .live-panel-title { font-size: 0.78rem; }
-            .live-toolbar-btn { padding: 2px 6px; font-size: 11px; }
-            .live-scroll-pane { padding: 6px 8px; }
-            .live-turn { font-size: 0.82rem; }
-            .live-context-strip { max-height: 24px; font-size: 0.73rem; }
+        @media (max-width: 420px) {
+            .st-key-shared_header [data-testid="stHorizontalBlock"] { gap: 3px !important; }
+            .st-key-shared_header button,
+            .st-key-shared_header [data-testid="stPopover"] > button {
+                padding: 0 5px !important;
+                font-size: 11.5px !important;
+            }
+            .live-health-btn { padding: 0 5px; font-size: 11.5px; gap: 4px; }
+            .live-scroll-pane { padding: 5px 8px; }
+            .live-turn { font-size: 13px; }
         }
 
         .transcript-pane {
@@ -4411,8 +4665,103 @@ def _poll_background_jobs_tick():
             st.rerun()
 
 
+def _collect_live_health_snapshot():
+    """Build the canonical health + diagnostics snapshot for Live teaching."""
+    state = st.session_state.get("lesson_state", "idle")
+    session = live_runtime.get_active_session()
+    tracks_info = {}
+    if session and session.tracks:
+        for src, track in session.tracks.items():
+            path = getattr(track.recorder, "path", "")
+            size_b = 0
+            try:
+                if path and os.path.exists(path):
+                    size_b = os.path.getsize(path)
+            except OSError:
+                size_b = 0
+            tracks_info[src] = {
+                "error": getattr(track.recorder, "error", None),
+                "samples": getattr(track, "samples_received", 0),
+                "bytes": size_b,
+            }
+    elif st.session_state.get("lesson_recorders"):
+        for src, rec in (st.session_state.get("lesson_recorders") or {}).items():
+            path = getattr(rec, "path", "")
+            size_b = 0
+            try:
+                if path and os.path.exists(path):
+                    size_b = os.path.getsize(path)
+            except OSError:
+                size_b = 0
+            tracks_info[src] = {
+                "error": getattr(rec, "error", None),
+                "samples": 0,
+                "bytes": size_b,
+            }
+
+    pm = live_runtime.get_provider_manager()
+    providers_info = []
+    for provider_key, provider_name, streamers in (
+        ("deepgram", "Deepgram", pm.deepgram_streamers),
+        ("gladia", "Gladia", pm.gladia_streamers),
+        ("assemblyai", "AssemblyAI", pm.assemblyai_streamers),
+    ):
+        retries = (pm.reconnect_counts or {}).get(provider_key, 0)
+        for src, streamer in streamers.items():
+            snap = streamer.snapshot()
+            providers_info.append(
+                {
+                    "provider": provider_name,
+                    "track": src,
+                    "active": bool(getattr(streamer, "is_active", False)),
+                    "connecting": bool(getattr(streamer, "is_connecting", False)),
+                    "error": snap.get("error"),
+                    "retries": retries,
+                    "bytes_sent": snap.get("bytes_sent_total", 0),
+                    "events": snap.get("transcript_events_received", 0),
+                }
+            )
+
+    missing_keys = []
+    if not os.environ.get("DEEPGRAM_API_KEY"):
+        missing_keys.append("DEEPGRAM_API_KEY")
+    if not os.environ.get("REPLICATE_API_TOKEN"):
+        missing_keys.append("REPLICATE_API_TOKEN")
+    if not deepseek_api_key():
+        missing_keys.append("DEEPSEEK_API_KEY")
+
+    recording = lesson_recording_status()
+    audio_seconds = recording[0] if recording else None
+    audio_mb = recording[1] if recording else None
+
+    return live_workspace.evaluate_live_health(
+        lesson_state=state,
+        tracks_info=tracks_info,
+        providers_info=providers_info,
+        missing_keys=missing_keys,
+        identity=get_current_lesson_identity(),
+        picker_student=st.session_state.get("student_name") or "",
+        autosave_clock=st.session_state.get("autosave_last_clock"),
+        audio_seconds=audio_seconds,
+        audio_mb=audio_mb,
+        deferred_job=st.session_state.get("deferred_completed_job"),
+    )
+
+
+def render_live_health_button():
+    health = _collect_live_health_snapshot()
+    st.markdown(live_workspace.render_live_health_button_html(health), unsafe_allow_html=True)
+
+
+def render_live_critical_banner():
+    health = _collect_live_health_snapshot()
+    banner_html = live_workspace.render_live_critical_banner_html(health)
+    if banner_html:
+        st.markdown(banner_html, unsafe_allow_html=True)
+
+
 def _collect_live_warning_badges():
-    """Return concise warning badges for audio-saving failures, disconnected providers, or missing keys."""
+    """Return concise warning badges for Full tools status bar."""
     warnings = []
     session = live_runtime.get_active_session()
     if session and session.state in ("recording", "paused"):
@@ -4487,14 +4836,18 @@ def render_status_bar():
 if hasattr(st, "fragment"):
     render_live_transcript_fragment = st.fragment(run_every=0.5)(_render_live_transcript_pane)
     render_transcript_fragment = st.fragment(run_every=0.5)(_render_transcript_pane)
-    # Slower: glanceable counters and recording status bar.
+    # Slower: glanceable counters, health indicator, and Full tools status bar.
     render_live_counts_fragment = st.fragment(run_every=1.0)(_render_live_counts)
+    render_live_health_fragment = st.fragment(run_every=1.0)(render_live_health_button)
+    render_live_critical_banner_fragment = st.fragment(run_every=1.0)(render_live_critical_banner)
     render_status_bar_fragment = st.fragment(run_every=1.0)(render_status_bar)
     render_background_job_watcher_fragment = st.fragment(run_every=1.0)(_poll_background_jobs_tick)
 else:
     render_live_transcript_fragment = _render_live_transcript_pane
     render_transcript_fragment = _render_transcript_pane
     render_live_counts_fragment = _render_live_counts
+    render_live_health_fragment = render_live_health_button
+    render_live_critical_banner_fragment = render_live_critical_banner
     render_status_bar_fragment = render_status_bar
     render_background_job_watcher_fragment = _poll_background_jobs_tick
 
@@ -5600,7 +5953,7 @@ def render_lesson_context_popover(identity, student_context):
 
 
 def render_compact_toolbar_header(identity, student_context, active_view):
-    """Single compact horizontal toolbar row: Student picker + Context popover + Full tools toggle."""
+    """Single compact horizontal Row 1 toolbar: Student picker + Context + Full tools + ASR health."""
     live = st.session_state.lesson_state in ("recording", "paused")
     roster = st.session_state.student_roster
     test_entry = next((s for s in roster if s.lower() == "test"), None)
@@ -5611,7 +5964,7 @@ def render_compact_toolbar_header(identity, student_context, active_view):
     if "student_choice" not in st.session_state and options:
         st.session_state.student_choice = options[0]
 
-    student_col, ctx_col, nav_col = st.columns([2.2, 1.0, 1.0])
+    student_col, ctx_col, nav_col, health_col = st.columns([2.4, 0.9, 1.0, 0.75])
     with student_col:
         choice = st.selectbox(
             "Next recording student",
@@ -5626,7 +5979,7 @@ def render_compact_toolbar_header(identity, student_context, active_view):
     with ctx_col:
         render_lesson_context_popover(identity, student_context)
     with nav_col:
-        btn_label = "Full tools" if active_view == "Live teaching" else "← Live teaching"
+        btn_label = "Full tools" if active_view == "Live teaching" else "← Live"
         st.button(
             btn_label,
             key="btn_toggle_workspace_view",
@@ -5634,6 +5987,8 @@ def render_compact_toolbar_header(identity, student_context, active_view):
             use_container_width=True,
             help="Switch between the compact Live teaching workspace and Full tools",
         )
+    with health_col:
+        render_live_health_fragment()
 
     if choice != NEW_STUDENT_OPTION:
         st.session_state.student_name = choice
@@ -5654,17 +6009,19 @@ def render_compact_toolbar_header(identity, student_context, active_view):
 
 
 def render_live_teaching_workspace():
-    """Viewport-constrained Live teaching panels: Transcript (60%) + Divider + AI feedback (40%)."""
+    """Viewport-constrained Live teaching panels: Transcript (60%) + Divider + Feedback (40%)."""
     with st.container(key="live_transcript_panel"):
         st.markdown(
             '<div class="live-panel-bar">'
             '<div class="live-panel-title">Live transcript</div>'
             '<div class="live-panel-actions">'
             '<button type="button" id="follow-live-toggle-btn" class="live-toolbar-btn is-following" '
-            'aria-pressed="true" title="Toggle auto-scrolling with live speech">Follow live: On</button>'
+            'aria-pressed="true" aria-label="Follow live transcript" '
+            'title="Follow live speech automatically (click to pause/resume)">● Follow</button>'
             '<button type="button" id="copy-lesson-context-btn" class="live-toolbar-btn" '
+            'aria-label="Copy lesson context" '
             'title="Copy objective, focus, student context, and complete settled transcript as Markdown">'
-            'Copy lesson context</button>'
+            'Copy</button>'
             '</div>'
             '</div>',
             unsafe_allow_html=True,
@@ -5675,19 +6032,16 @@ def render_live_teaching_workspace():
         st.markdown(live_workspace.render_live_split_divider_html(), unsafe_allow_html=True)
 
     with st.container(key="live_feedback_panel"):
-        st.markdown(
-            '<div class="live-panel-bar">'
-            '<div class="live-panel-title">Live AI feedback</div>'
-            '<div class="live-panel-actions">'
-            '<span class="live-ai-badge">Phase 1</span>'
-            '</div>'
-            '</div>',
-            unsafe_allow_html=True,
+        feedback_body = live_workspace.render_live_ai_feedback_html(
+            items=st.session_state.get("live_ai_feedback_items")
         )
         st.markdown(
-            live_workspace.render_live_ai_feedback_html(
-                items=st.session_state.get("live_ai_feedback_items")
-            ),
+            '<div class="live-feedback-shell">'
+            '<div class="live-panel-bar">'
+            '<div class="live-panel-title">Live feedback</div>'
+            '</div>'
+            f'{feedback_body}'
+            '</div>',
             unsafe_allow_html=True,
         )
 
@@ -5934,10 +6288,10 @@ def render_app():
             sync_lesson_context_for_identity(identity)
             student_context = get_cached_student_context(identity)
 
-    # Fixed Slot 3: Compact recording status + always-visible context strip (in Live view) + alerts
+    # Fixed Slot 3: Compact critical alerts + context strip (Live) OR full status bar (Full tools)
     with st.container(key="status_host"):
-        render_status_bar_fragment()
         if is_live_view:
+            render_live_critical_banner_fragment()
             st.markdown(
                 live_workspace.render_live_context_strip_html(
                     identity=identity,
@@ -5948,6 +6302,8 @@ def render_app():
                 ),
                 unsafe_allow_html=True,
             )
+        else:
+            render_status_bar_fragment()
         deferred = st.session_state.get("deferred_completed_job")
         if deferred and not _is_recording_or_paused():
             def_folder = os.path.basename(os.path.normpath(deferred.get("lesson_dir") or ""))

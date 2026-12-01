@@ -13,7 +13,7 @@ Open WebUI is the teaching interface. Streamlit remains the recorder and runs it
 
 3. Open **http://127.0.0.1:8091/**. On a new installation, create the local Open WebUI account with this email. If another account is already administering the instance, approve the teaching account there. The bridge creates **ESL Live Lesson** and **Teaching references** for the configured account after it is active.
 4. Open **Workspace → Knowledge → Teaching references**. On first launch the bridge imports `dimensions.md` and `stock exercises.docx` from the Obsidian vault’s `NEW EXERCISE BANK` folder. Allow time for local indexing before the first lesson. Maintain subsequent edits and additional files in this native collection. Set `ESL_TEACHING_REFERENCE_DIR` to use a different source folder, or to an empty string for manual uploads only.
-5. Select the student in Streamlit at **http://127.0.0.1:8501/** and start recording. Keep the recorder tab open. The lesson appears in the native Open WebUI sidebar. Ask questions there as usual.
+5. Select the student in Streamlit at **http://127.0.0.1:8510/** and start recording. Keep the recorder tab open. The lesson appears in the native Open WebUI sidebar. Ask questions there as usual.
 
 Use `ESL_TEACHING_INTERVAL_S` to change the default 30-second publication interval for new recordings. The clock is captured audio time. Questions flush available transcript immediately and can update a partially published interval. Updates that arrive during a reply wait for the reply to finish. No periodic inference runs.
 

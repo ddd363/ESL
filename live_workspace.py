@@ -330,6 +330,307 @@ def encode_copy_payload(markdown_text: str) -> str:
     return base64.b64encode((markdown_text or "").encode("utf-8")).decode("ascii")
 
 
+def evaluate_live_health(
+    lesson_state: str,
+    tracks_info: Optional[Dict[str, Dict[str, Any]]] = None,
+    providers_info: Optional[Sequence[Dict[str, Any]]] = None,
+    missing_keys: Optional[Sequence[str]] = None,
+    identity: Optional[Dict[str, Any]] = None,
+    picker_student: str = "",
+    autosave_clock: Optional[str] = None,
+    audio_seconds: Optional[float] = None,
+    audio_mb: Optional[float] = None,
+    deferred_job: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Evaluate recording and transcription health into one canonical status model.
+
+    Distinguishes:
+    - ok / idle: all required systems healthy
+    - degraded: one provider unavailable while transcription continues for both speakers
+    - track_down: one speaker track has no active ASR provider while recording
+    - asr_stopped: no speaker track is receiving transcription while recording
+    - save_error: audio saving to disk failed for one or more tracks
+
+    Never reports an errored provider as healthy merely because another provider works.
+    """
+    tracks_map = tracks_info or {}
+    provider_rows = [dict(row) for row in (providers_info or [])]
+    missing = [str(k) for k in (missing_keys or []) if k]
+    ident = identity or {}
+    student = lesson_library.clean_student_name(ident.get("student") or "") or "Unassigned"
+    cleaned_picker = lesson_library.clean_student_name(picker_student)
+    next_student = (
+        cleaned_picker
+        if (not ident.get("is_draft") and cleaned_picker and cleaned_picker.casefold() != student.casefold())
+        else ""
+    )
+
+    track_rows: List[Dict[str, Any]] = []
+    save_error_tracks: List[str] = []
+    for src in ("student", "teacher"):
+        info = tracks_map.get(src)
+        if not info:
+            continue
+        err = str(info.get("error") or "").strip()
+        if err:
+            save_error_tracks.append(src)
+        track_rows.append(
+            {
+                "track": src,
+                "label": SOURCE_LABELS.get(src, src.title()),
+                "ok": not bool(err),
+                "error": err,
+                "samples": int(info.get("samples") or 0),
+                "bytes": int(info.get("bytes") or 0),
+            }
+        )
+
+    is_active_lesson = lesson_state in ("recording", "paused")
+    active_tracks = [src for src in ("student", "teacher") if src in tracks_map]
+    if is_active_lesson and not active_tracks and provider_rows:
+        active_tracks = sorted({str(r.get("track") or "") for r in provider_rows if r.get("track")})
+
+    errored_providers: List[Dict[str, Any]] = []
+    healthy_by_track: Dict[str, List[str]] = {src: [] for src in active_tracks}
+    configured_by_track: Dict[str, List[str]] = {src: [] for src in active_tracks}
+
+    for row in provider_rows:
+        src = str(row.get("track") or "")
+        prov = str(row.get("provider") or "")
+        err = str(row.get("error") or "").strip()
+        is_active = bool(row.get("active"))
+        is_connecting = bool(row.get("connecting"))
+        if src in configured_by_track:
+            configured_by_track[src].append(prov)
+        if err:
+            row["state"] = "error"
+            errored_providers.append(row)
+        elif is_active:
+            row["state"] = "connected"
+            if src in healthy_by_track:
+                healthy_by_track[src].append(prov)
+        elif is_connecting:
+            row["state"] = "connecting"
+            if src in healthy_by_track:
+                healthy_by_track[src].append(prov)
+        else:
+            row["state"] = "disconnected" if is_active_lesson else "idle"
+            if is_active_lesson:
+                errored_providers.append(row)
+
+    down_tracks = [
+        src for src in active_tracks
+        if configured_by_track.get(src) and not healthy_by_track.get(src)
+    ]
+
+    level = "ok" if is_active_lesson else "idle"
+    pill_label = "ASR"
+    summary = "All recording & transcription systems healthy." if is_active_lesson else "Ready to record."
+    critical_banner = ""
+
+    if save_error_tracks:
+        level = "save_error"
+        pill_label = "Save!"
+        labels = ", ".join(SOURCE_LABELS.get(s, s.title()) for s in save_error_tracks)
+        summary = f"Audio saving failed ({labels})."
+        critical_banner = f"Audio save failed ({labels}) — check disk/details"
+    elif is_active_lesson and active_tracks and len(down_tracks) == len(active_tracks) and any(
+        configured_by_track.get(s) for s in active_tracks
+    ):
+        level = "asr_stopped"
+        pill_label = "ASR!"
+        summary = "Transcription stopped — no active ASR provider on either track."
+        critical_banner = "Transcription stopped — audio is still saving"
+    elif is_active_lesson and down_tracks:
+        level = "track_down"
+        labels = ", ".join(SOURCE_LABELS.get(s, s.title()) for s in down_tracks)
+        short = "Stu!" if down_tracks == ["student"] else ("Tch!" if down_tracks == ["teacher"] else "Trk!")
+        pill_label = short
+        summary = f"{labels} track is not receiving transcription."
+        critical_banner = f"{labels} transcription unavailable — tap for details"
+    elif is_active_lesson and errored_providers:
+        level = "degraded"
+        pill_label = "ASR"
+        failed_names = sorted({str(r.get("provider") or "") for r in errored_providers if r.get("provider")})
+        ok_names = sorted({p for ps in healthy_by_track.values() for p in ps})
+        ok_part = f" ({', '.join(ok_names)} active for both speakers)" if ok_names else ""
+        summary = f"Transcription degraded — {', '.join(failed_names)} unavailable{ok_part}."
+    elif missing:
+        level = "degraded"
+        pill_label = "Keys"
+        summary = f"Missing API keys: {', '.join(missing)}."
+    elif lesson_state == "ended":
+        level = "idle"
+        pill_label = "Info"
+        summary = "Lesson ended."
+
+    deferred_folder = ""
+    if deferred_job and deferred_job.get("lesson_dir"):
+        deferred_folder = os.path.basename(os.path.normpath(str(deferred_job.get("lesson_dir"))))
+
+    return {
+        "level": level,
+        "pill_label": pill_label,
+        "summary": summary,
+        "critical_banner": critical_banner,
+        "affected_tracks": down_tracks,
+        "save_error_tracks": save_error_tracks,
+        "provider_rows": provider_rows,
+        "track_rows": track_rows,
+        "missing_keys": missing,
+        "session_meta": {
+            "lesson_state": lesson_state,
+            "student": student,
+            "next_student": next_student,
+            "lesson_name": str(ident.get("lesson_name") or ""),
+            "is_draft": bool(ident.get("is_draft")),
+            "autosave_clock": str(autosave_clock or ""),
+            "audio_clock": format_clock(audio_seconds) if audio_seconds is not None else "",
+            "audio_mb": f"{audio_mb:.1f} MB" if isinstance(audio_mb, (int, float)) else "",
+            "deferred_folder": deferred_folder,
+        },
+    }
+
+
+def render_live_health_details_html(health: Dict[str, Any]) -> str:
+    """Render the expandable diagnostics body for the floating Health/Session popover."""
+    level = html.escape(str(health.get("level") or "idle"))
+    summary = html.escape(str(health.get("summary") or ""))
+    meta = health.get("session_meta") or {}
+
+    meta_items: List[str] = []
+    student = meta.get("student") or "Unassigned"
+    meta_items.append(f'<div class="hp-kv"><span>Lesson student</span><strong>{html.escape(student)}</strong></div>')
+    if meta.get("next_student"):
+        meta_items.append(
+            f'<div class="hp-kv"><span>Next recording</span>'
+            f'<strong class="hp-next">{html.escape(meta["next_student"])}</strong></div>'
+        )
+    if meta.get("lesson_name"):
+        meta_items.append(
+            f'<div class="hp-kv"><span>Lesson folder</span><code>{html.escape(meta["lesson_name"])}</code></div>'
+        )
+    if meta.get("audio_clock"):
+        size_part = f" ({html.escape(meta['audio_mb'])})" if meta.get("audio_mb") else ""
+        meta_items.append(
+            f'<div class="hp-kv"><span>Captured audio</span>'
+            f'<strong>{html.escape(meta["audio_clock"])}{size_part}</strong></div>'
+        )
+    if meta.get("autosave_clock"):
+        meta_items.append(
+            f'<div class="hp-kv"><span>Last autosave</span><strong>{html.escape(meta["autosave_clock"])}</strong></div>'
+        )
+    if meta.get("deferred_folder"):
+        meta_items.append(
+            f'<div class="hp-kv"><span>Background job ready</span>'
+            f'<code>{html.escape(meta["deferred_folder"])}</code></div>'
+        )
+
+    sections = [
+        f'<div class="hp-summary level-{level}">{summary}</div>',
+        f'<div class="hp-section"><div class="hp-section-title">Session &amp; storage</div>'
+        f'<div class="hp-kv-grid">{"".join(meta_items)}</div></div>',
+    ]
+
+    track_rows = health.get("track_rows") or []
+    if track_rows:
+        t_html = []
+        for tr in track_rows:
+            st_cls = "ok" if tr.get("ok") else "err"
+            st_lbl = "Saving OK" if tr.get("ok") else f"Failed: {tr.get('error')}"
+            mb = (tr.get("bytes") or 0) / (1024.0 * 1024.0)
+            t_html.append(
+                f'<div class="hp-row">'
+                f'<span class="hp-row-name">{html.escape(str(tr.get("label") or ""))} audio</span>'
+                f'<span class="hp-badge {st_cls}">{html.escape(st_lbl)}</span>'
+                f'<span class="hp-row-meta">{mb:.1f} MB</span>'
+                f'</div>'
+            )
+        sections.append(
+            f'<div class="hp-section"><div class="hp-section-title">Disk recording</div>'
+            f'{"".join(t_html)}</div>'
+        )
+
+    prov_rows = health.get("provider_rows") or []
+    if prov_rows:
+        p_html = []
+        for pr in prov_rows:
+            state = str(pr.get("state") or "idle")
+            state_labels = {
+                "connected": "Connected",
+                "connecting": "Connecting",
+                "error": "Error",
+                "disconnected": "Disconnected",
+                "idle": "Idle",
+            }
+            badge_cls = "ok" if state == "connected" else ("warn" if state == "connecting" else ("idle" if state == "idle" else "err"))
+            prov_name = html.escape(str(pr.get("provider") or ""))
+            trk_lbl = html.escape(SOURCE_LABELS.get(str(pr.get("track") or ""), str(pr.get("track") or "").title()))
+            retries = int(pr.get("retries") or 0)
+            events = int(pr.get("events") or 0)
+            err = str(pr.get("error") or "").strip()
+            detail_bits = [f"{events} events"]
+            if retries > 0:
+                detail_bits.append(f"{retries} retries")
+            err_html = f'<div class="hp-row-err">{html.escape(err)}</div>' if err else ""
+            p_html.append(
+                f'<div class="hp-prov-item">'
+                f'<div class="hp-row">'
+                f'<span class="hp-row-name">{prov_name} · {trk_lbl}</span>'
+                f'<span class="hp-badge {badge_cls}">{state_labels.get(state, state)}</span>'
+                f'<span class="hp-row-meta">{" · ".join(detail_bits)}</span>'
+                f'</div>'
+                f'{err_html}'
+                f'</div>'
+            )
+        sections.append(
+            f'<div class="hp-section"><div class="hp-section-title">Transcription providers</div>'
+            f'{"".join(p_html)}</div>'
+        )
+
+    missing = health.get("missing_keys") or []
+    if missing:
+        sections.append(
+            f'<div class="hp-section"><div class="hp-section-title">Configuration</div>'
+            f'<div class="hp-row-err">Missing env vars: {html.escape(", ".join(missing))}</div></div>'
+        )
+
+    return "".join(sections)
+
+
+def render_live_health_button_html(health: Dict[str, Any]) -> str:
+    """Render the compact Row 1 health indicator button carrying live popover HTML."""
+    level = html.escape(str(health.get("level") or "idle"))
+    label = html.escape(str(health.get("pill_label") or "ASR"))
+    summary = html.escape(str(health.get("summary") or "System health"))
+    details_b64 = encode_copy_payload(render_live_health_details_html(health))
+    return (
+        f'<button type="button" id="live-health-btn" class="live-health-btn level-{level}" '
+        f'data-health-level="{level}" data-health-b64="{details_b64}" '
+        f'aria-expanded="false" aria-controls="live-health-popover" '
+        f'aria-label="Recording and transcription health: {summary}" '
+        f'title="{summary} (click for details)">'
+        f'<span class="live-health-dot" aria-hidden="true"></span>'
+        f'<span class="live-health-label">{label}</span>'
+        f'</button>'
+    )
+
+
+def render_live_critical_banner_html(health: Dict[str, Any]) -> str:
+    """Render a persistent single-line alert ONLY for critical recording/transcription failures."""
+    banner = str(health.get("critical_banner") or "").strip()
+    if not banner:
+        return ""
+    level = html.escape(str(health.get("level") or "save_error"))
+    return (
+        f'<button type="button" id="live-critical-banner" class="live-critical-banner level-{level}" '
+        f'role="alert" title="Click to inspect recording and transcription diagnostics">'
+        f'<span class="live-critical-icon" aria-hidden="true">!</span>'
+        f'<span class="live-critical-text">{html.escape(banner)}</span>'
+        f'</button>'
+    )
+
+
 def render_live_context_strip_html(
     identity: Dict[str, Any],
     focus_areas: Sequence[str],
@@ -337,11 +638,11 @@ def render_live_context_strip_html(
     student_context: Optional[Dict[str, Any]],
     picker_student: str = "",
 ) -> str:
-    """Compact always-visible main-page context bar for browser extraction & at-a-glance reference.
+    """Compact always-visible main-page context strip for browser extraction & at-a-glance reference.
 
     Keeps the student identity, focus areas, edited objective, and bounded same-student
     notes/prior findings in visible main-page DOM text even while the Lesson context
-    popover is closed, without consuming large vertical space.
+    popover is closed, without consuming large vertical space or repeating folder IDs.
     """
     student = identity.get("student") or "Unassigned"
     cleaned_picker = lesson_library.clean_student_name(picker_student)
@@ -350,13 +651,10 @@ def render_live_context_strip_html(
         and cleaned_picker
         and cleaned_picker.casefold() != student.casefold()
     )
-    lesson_name = identity.get("lesson_name") or ("Draft" if identity.get("is_draft") else "")
     normalized_focus = normalize_focus_areas(focus_areas)
     normalized_objective = normalize_objective(objective)
 
     identity_bits = [f'<span class="ctx-strip-student"><strong>{html.escape(student)}</strong></span>']
-    if lesson_name:
-        identity_bits.append(f'<span class="ctx-strip-muted">({html.escape(lesson_name)})</span>')
     if show_distinct_next:
         identity_bits.append(
             f'<span class="ctx-strip-next" title="Selected student for the next recording">'
@@ -410,15 +708,16 @@ def render_live_context_strip_html(
 
 
 def render_live_split_divider_html() -> str:
-    """Render the adjustable horizontal divider between transcript and feedback panels."""
+    """Render the adjustable horizontal divider showing the actual effective split and a separate Reset button."""
     return (
         '<div id="live-split-divider" class="live-split-divider" role="separator" '
         'aria-orientation="horizontal" aria-label="Resize transcript and feedback panels" '
         'aria-valuemin="25" aria-valuemax="80" aria-valuenow="60" tabindex="0" '
         'title="Drag or use Up/Down arrows to resize panels; double-click or press 0 to reset 60/40">'
         '<span class="live-split-grip" aria-hidden="true"></span>'
+        '<span id="live-split-ratio" class="live-split-ratio" title="Current transcript / feedback split">60/40</span>'
         '<button type="button" id="live-split-reset-btn" class="live-split-reset-btn" '
-        'title="Reset split to 60/40" hidden>60/40</button>'
+        'title="Reset split to 60/40" hidden>Reset</button>'
         '</div>'
     )
 
@@ -513,6 +812,24 @@ def render_live_context_summary_html(
     )
 
 
+def _stable_turn_id(turn: Dict[str, Any], seen_counts: Dict[str, int]) -> Tuple[str, float]:
+    """Compute a deterministic, revision-resilient turn identity from speaker and start time."""
+    source = str(turn.get("source") or "student").strip().lower() or "student"
+    raw_start = turn.get("start", 0.0)
+    try:
+        start_s = float(raw_start)
+        if not math.isfinite(start_s) or start_s < 0:
+            start_s = 0.0
+    except (TypeError, ValueError):
+        start_s = 0.0
+    bucket = int(round(start_s * 10.0))
+    base = f"{source}:{bucket}"
+    seq = seen_counts.get(base, 0)
+    seen_counts[base] = seq + 1
+    turn_id = base if seq == 0 else f"{base}:{seq}"
+    return turn_id, start_s
+
+
 def render_live_transcript_html(
     turns: Sequence[Dict[str, Any]],
     interim: Optional[Dict[str, str]],
@@ -524,19 +841,26 @@ def render_live_transcript_html(
 
     All turns remain in the page's text tree; the scroll container clips visually.
     Both speakers are always shown regardless of the legacy display filter.
+    Each settled turn carries a stable `data-turn-id` and `data-turn-start` so
+    reading-history scroll anchoring survives late ASR revisions cleanly.
     """
     blocks: List[str] = []
+    seen_turn_ids: Dict[str, int] = {}
     for idx, turn in enumerate(turns):
         source = str(turn.get("source") or "student")
         label = SOURCE_LABELS.get(source, source.title())
-        stamp = format_clock(turn.get("start", 0.0))
+        turn_id, start_s = _stable_turn_id(turn, seen_turn_ids)
+        stamp = format_clock(start_s)
         words = turn.get("words")
         if words and format_word_fn is not None:
             body = " ".join(format_word_fn(w) for w in words)
         else:
             body = html.escape(str(turn.get("text") or ""))
         blocks.append(
-            f'<div class="turn live-turn {html.escape(source)}" data-turn-idx="{idx}">'
+            f'<div class="turn live-turn {html.escape(source)}" '
+            f'data-turn-id="{html.escape(turn_id)}" '
+            f'data-turn-start="{start_s:.2f}" '
+            f'data-turn-idx="{idx}">'
             f'<span class="ts">[{stamp}]</span>'
             f'<span class="speaker">{html.escape(label)}:</span>'
             f'<span class="text">{body}</span>'
@@ -560,8 +884,7 @@ def render_live_transcript_html(
     if not blocks:
         inner = (
             '<div class="live-empty-state">'
-            "The live transcript will appear here as soon as speech is captured. "
-            "Both speakers and timestamps remain visible here for teaching and browser context."
+            "Transcript will appear here as speech is captured."
             "</div>"
         )
     else:
@@ -583,19 +906,7 @@ def render_live_ai_feedback_html(
     items: Optional[Sequence[Dict[str, Any]]] = None,
     status_text: Optional[str] = None,
 ) -> str:
-    """Render the lower independent scroll region for Live AI feedback (Phase 1 status + fixture cards)."""
-    status = status_text or (
-        "Phase 1 workspace active — live DeepSeek monitoring starts in Phase 2 after "
-        "layout, recording continuity, and browser-context sign-off. Existing sentence "
-        "feedback, prompt editing, and post-lesson tools remain available in Full tools."
-    )
-    parts = [
-        f'<div class="live-ai-status-banner">'
-        f'<span class="live-ai-badge">Phase 1</span> '
-        f'<span>{html.escape(status)}</span>'
-        f"</div>"
-    ]
-
+    """Render the lower independent scroll region for Live feedback (concise placeholder or fixture cards)."""
     if items:
         card_html: List[str] = []
         for idx, item in enumerate(items):
@@ -618,20 +929,15 @@ def render_live_ai_feedback_html(
                 f"{action_html}"
                 f"</div>"
             )
-        parts.append(f'<div class="live-ai-cards">{"".join(card_html)}</div>')
+        inner = f'<div class="live-ai-cards">{"".join(card_html)}</div>'
     else:
-        parts.append(
-            '<div class="live-ai-placeholder">'
-            "Observations from the live DeepSeek monitor will stream into this independently "
-            "scrollable panel in Phase 2, grouped into Student language, Student performance, "
-            "and Teacher feedback."
-            "</div>"
-        )
+        msg = status_text or "Live monitoring not yet enabled."
+        inner = f'<div class="live-ai-placeholder">{html.escape(msg)}</div>'
 
     return (
         '<div id="live-feedback-pane" class="live-scroll-pane live-feedback-pane" '
-        'tabindex="0" role="region" aria-label="Live AI feedback">'
-        f'{"".join(parts)}'
+        'tabindex="0" role="region" aria-label="Live feedback">'
+        f"{inner}"
         "</div>"
     )
 

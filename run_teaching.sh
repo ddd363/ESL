@@ -20,7 +20,7 @@ fi
 
 state_dir=${ESL_OPEN_WEBUI_DATA_DIR:-"$HOME/.local/share/esl-open-webui"}
 webui_port=${ESL_OPEN_WEBUI_PORT:-8091}
-recorder_port=${ESL_RECORDER_PORT:-8501}
+recorder_port=${ESL_RECORDER_PORT:-8510}
 webui_python=${ESL_OPEN_WEBUI_PYTHON:-"$HOME/open-webui-env/bin/python"}
 if [ ! -x "$webui_python" ]; then
     printf 'Open WebUI Python is unavailable at %s. Set ESL_OPEN_WEBUI_PYTHON to an existing Open WebUI 0.13.5 interpreter.\n' "$webui_python" >&2

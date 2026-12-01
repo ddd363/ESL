@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "lesson_dir": "audio/ziqi_20261201_173145",
+  "student": "ZIQI",
+  "status": "ended",
+  "started_at": "2026-12-01T10:31:45.829578+00:00",
+  "capture_mode": "audio_worklet",
+  "audio_clock_s": 4493.45,
+  "tracks": {
+    "student": {
+      "sample_rate": 48000,
+      "samples_received": 215661568,
+      "last_seq": 8961,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    },
+    "teacher": {
+      "sample_rate": 48000,
+      "samples_received": 215685632,
+      "last_seq": 8962,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    }
+  }
+}

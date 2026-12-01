@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "lesson_dir": "audio/test_20261130_215920",
+  "student": "Test",
+  "status": "ended",
+  "started_at": "2026-11-30T14:59:20.636628+00:00",
+  "capture_mode": "audio_worklet",
+  "audio_clock_s": 11.55,
+  "tracks": {
+    "student": {
+      "sample_rate": 44100,
+      "samples_received": 509312,
+      "last_seq": 22,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    },
+    "teacher": {
+      "sample_rate": 44100,
+      "samples_received": 509312,
+      "last_seq": 22,
+      "dropped_chunks": 0,
+      "duplicate_chunks": 0
+    }
+  }
+}

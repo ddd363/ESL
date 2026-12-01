@@ -6,9 +6,9 @@
       "runtimeExecutable": "bash",
       "runtimeArgs": [
         "-c",
-        "set -a; [ -f .env.project1.local ] && source .env.project1.local; set +a; export ESL_EVENT_LOG=/tmp/esl_app_events.log; exec conda run --no-capture-output -n project1 python -m streamlit run app.py --server.port 8501 --server.headless true"
+        "set -a; [ -f .env.project1.local ] && source .env.project1.local; set +a; export ESL_EVENT_LOG=/tmp/esl_app_events.log; exec conda run --no-capture-output -n project1 python -m streamlit run app.py --server.port 8510 --server.headless true"
       ],
-      "port": 8501
+      "port": 8510
     },
     {
       "name": "esl-replay",

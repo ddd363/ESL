@@ -13,26 +13,36 @@
         overflow-x: hidden;
       }
       #recorder {
-        padding: 2px 0;
+        padding: 1px 0;
         width: 100%;
       }
       #controls {
         display: flex;
-        gap: 6px;
+        gap: 5px;
         align-items: center;
-        flex-wrap: wrap;
-        min-height: 34px;
+        flex-wrap: nowrap;
+        min-height: 30px;
       }
       #start, #pause, #stop {
-        min-width: 96px;
-        min-height: 32px;
-        padding: 0 10px;
+        min-width: 0;
+        height: 30px;
+        min-height: 30px;
+        padding: 0 9px;
         border: 0;
         border-radius: 6px;
         cursor: pointer;
-        font-size: 13px;
+        font-size: 12.5px;
         font-weight: 700;
+        line-height: 1;
         white-space: nowrap;
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+      }
+      #start[hidden], #pause[hidden], #stop[hidden] {
+        display: none !important;
       }
       #start {
         background: #166e55;
@@ -45,9 +55,21 @@
         background: #b7791f;
         color: #ffffff;
       }
+      #pause:hover, #pause:focus-visible {
+        background: #975a16;
+      }
+      #recorder.paused #pause {
+        background: #166e55;
+      }
+      #recorder.paused #pause:hover, #recorder.paused #pause:focus-visible {
+        background: #0f5743;
+      }
       #stop {
         background: #c4321c;
         color: #ffffff;
+      }
+      #stop:hover, #stop:focus-visible {
+        background: #9b2210;
       }
       #start:disabled, #pause:disabled, #stop:disabled {
         background: #d8dde5;
@@ -63,35 +85,41 @@
       #status {
         color: #384152;
         font-size: 12.5px;
-        font-weight: 600;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
         white-space: nowrap;
+        flex: 0 1 auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
       }
       #recorder.recording #status {
         color: #0f5743;
       }
       #recorder.paused #status {
-        color: #b7791f;
+        color: #b54708;
       }
       #miniMeters {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         margin-left: auto;
-        padding: 2px 6px;
+        padding: 2px 5px;
         border-radius: 6px;
         background: #f2f4f7;
         border: 1px solid #e4e7ec;
+        flex: 0 0 auto;
       }
       .mini-meter {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: 3px;
         font-size: 11px;
         font-weight: 700;
-        color: #475467;
+        color: #344054;
       }
       .mini-meter-track {
-        width: 34px;
+        width: 28px;
         height: 7px;
         border-radius: 999px;
         background: #dde3ea;
@@ -106,19 +134,22 @@
       .mini-meter-fill.student { background: #166e55; }
       .mini-meter-fill.teacher { background: #175cd3; }
       #micSettingsToggle {
+        height: 30px;
         min-height: 30px;
-        padding: 0 9px;
+        padding: 0 8px;
         border: 1px solid #d0d5dd;
         border-radius: 6px;
         background: #ffffff;
         color: #344054;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
+        line-height: 1;
         cursor: pointer;
         white-space: nowrap;
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 4px;
+        flex: 0 0 auto;
       }
       #micSettingsToggle:hover {
         background: #f9fafb;
@@ -230,21 +261,21 @@
         display: none;
         margin-top: 0;
       }
-      @media (max-width: 580px) {
+      @media (max-width: 400px) {
         #controls { gap: 4px; }
         #start, #pause, #stop {
-          min-width: 74px;
-          min-height: 29px;
-          padding: 0 8px;
-          font-size: 12px;
-        }
-        #micSettingsToggle {
-          min-height: 28px;
           padding: 0 7px;
           font-size: 12px;
         }
+        #micSettingsToggle {
+          padding: 0 6px;
+          font-size: 11.5px;
+        }
         #status { font-size: 11.5px; }
-        .mini-meter-track { width: 24px; }
+        .mini-meter-track { width: 18px; }
+      }
+      @media (max-width: 295px) {
+        #controls { flex-wrap: wrap; }
       }
       @media (prefers-color-scheme: dark) {
         body { color: #f1f5f9; }
@@ -265,9 +296,9 @@
   <body>
     <div id="recorder">
       <div id="controls">
-        <button id="start" type="button">Start lesson</button>
-        <button id="pause" type="button" aria-keyshortcuts="Space" disabled>Pause</button>
-        <button id="stop" type="button" disabled>End lesson</button>
+        <button id="start" type="button" aria-label="Start lesson recording" title="Start lesson recording">▶ Start</button>
+        <button id="pause" type="button" aria-keyshortcuts="Space" aria-label="Pause or resume recording" title="Pause recording (Space)" hidden disabled>Pause</button>
+        <button id="stop" type="button" aria-label="End and save lesson" title="End and save lesson" hidden disabled>End</button>
         <span id="status" role="status" aria-live="polite">Ready</span>
         <div id="miniMeters" aria-label="Audio input activity">
           <span class="mini-meter" title="Student input level">S<span class="mini-meter-track"><span id="miniBarStudent" class="mini-meter-fill student"></span></span></span>
@@ -370,6 +401,27 @@
       let parentMicWarningEl = null;
       let micPopoverOpen = false;
 
+      function getDisclosureTopBound(win) {
+        try {
+          const doc = win.document;
+          const recHost = doc.querySelector(".st-key-recorder_host");
+          if (recHost) {
+            const r = recHost.getBoundingClientRect();
+            if (r.height > 0 && r.bottom > 0) {
+              return Math.ceil(r.bottom) + 4;
+            }
+          }
+          const frame = window.frameElement;
+          if (frame) {
+            const r = frame.getBoundingClientRect();
+            if (r.height > 0 && r.bottom > 0) {
+              return Math.ceil(r.bottom) + 4;
+            }
+          }
+        } catch (e) {}
+        return 90;
+      }
+
       function positionParentMicPopover() {
         if (!parentMicPopover || !micPopoverOpen) return;
         try {
@@ -377,16 +429,15 @@
           const frame = window.frameElement;
           const vw = win.innerWidth || 800;
           const vh = win.innerHeight || 600;
-          const popWidth = Math.min(540, Math.max(260, vw - 16));
-          let top = 84;
-          let left = Math.max(8, (vw - popWidth) / 2);
+          const popWidth = Math.min(480, Math.max(240, vw - 16));
+          const minTop = getDisclosureTopBound(win);
+          const top = Math.min(minTop, Math.max(8, vh - 160));
+          let left = Math.max(8, vw - popWidth - 8);
           if (frame) {
             const r = frame.getBoundingClientRect();
-            top = Math.min(Math.max(8, r.bottom + 4), Math.max(8, vh - 180));
             left = Math.max(8, Math.min(r.right - popWidth, vw - popWidth - 8));
-            if (left < 8) left = Math.max(8, Math.min(r.left, vw - popWidth - 8));
           }
-          const maxHeight = Math.max(160, vh - top - 12);
+          const maxHeight = Math.max(140, Math.min(360, vh - top - 10));
           parentMicPopover.style.width = `${Math.round(popWidth)}px`;
           parentMicPopover.style.top = `${Math.round(top)}px`;
           parentMicPopover.style.left = `${Math.round(left)}px`;
@@ -396,6 +447,13 @@
 
       function setMicPopoverOpen(open) {
         micPopoverOpen = Boolean(open);
+        if (micPopoverOpen) {
+          try {
+            if (window.parent && window.parent.__closeHealthPopover) {
+              window.parent.__closeHealthPopover();
+            }
+          } catch (e) {}
+        }
         if (micSettingsToggleBtn) {
           micSettingsToggleBtn.setAttribute("aria-expanded", micPopoverOpen ? "true" : "false");
         }
@@ -604,12 +662,18 @@
             source.loopbackEl.disabled = lessonState !== "idle";
           }
         }
+        const isIdle = lessonState === "idle";
+        const isActive = lessonState === "recording" || lessonState === "paused";
         recorderEl.classList.toggle("recording", lessonState === "recording");
         recorderEl.classList.toggle("paused", lessonState === "paused");
-        startBtn.disabled = pythonDisableStart || lessonState !== "idle";
-        pauseBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
-        stopBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
+        startBtn.hidden = !isIdle;
+        startBtn.disabled = pythonDisableStart || !isIdle;
+        pauseBtn.hidden = !isActive;
+        pauseBtn.disabled = !isActive;
+        stopBtn.hidden = !isActive;
+        stopBtn.disabled = !isActive;
         pauseBtn.textContent = lessonState === "paused" ? "Resume" : "Pause";
+        pauseBtn.title = lessonState === "paused" ? "Resume recording (Space)" : "Pause recording (Space)";
         requestAnimationFrame(updateFrameHeight);
       }
 
@@ -648,9 +712,9 @@
       function updateTimerStatus() {
         const elapsed = Math.max(0, Math.floor(currentActiveMs() / 1000));
         if (lessonState === "recording") {
-          setStatus(`Rec ${formatElapsed(elapsed)}`);
+          setStatus(`● ${formatElapsed(elapsed)}`);
         } else if (lessonState === "paused") {
-          setStatus(`Paused ${formatElapsed(elapsed)}`);
+          setStatus(`⏸ ${formatElapsed(elapsed)}`);
         }
       }
 
@@ -1374,7 +1438,7 @@
           activeMs = 0;
           lastResumeMs = Date.now();
           setUiState();
-          setStatus("Recording lesson... 00:00");
+          setStatus("● 00:00");
           startTimer();
 
           // Notify HTTP Ingestion Daemon
@@ -1536,7 +1600,7 @@
           for (const [, source] of Object.entries(sources)) {
             cleanupSource(source);
           }
-          setStatus("Lesson ended");
+          setStatus("Ended");
           emitEvent("lesson_ended", {
             active_seconds: totalActiveSeconds,
             sources: activeSources.map(([sourceName]) => sourceName),
@@ -1605,13 +1669,13 @@
       navigator.mediaDevices?.addEventListener?.("devicechange", refreshMicrophones);
       function measureRecorderHeight() {
         if (!recorderEl) {
-          return 42;
+          return 34;
         }
         // Measure the recorder container itself rather than documentElement.scrollHeight
         // so the iframe stays compact and shrinks cleanly when warnings clear.
         const rectHeight = recorderEl.getBoundingClientRect().height || 0;
         const offsetHeight = recorderEl.offsetHeight || 0;
-        return Math.max(34, Math.ceil(Math.max(rectHeight, offsetHeight)) + 2);
+        return Math.max(32, Math.ceil(Math.max(rectHeight, offsetHeight)));
       }
 
       let lastReportedFrameHeight = 0;
@@ -1661,6 +1725,37 @@
             });
           }
 
+          let fbPopupObserver = null;
+          function startPopupObserver() {
+            if (fbPopupObserver) return;
+            const targetRoot = doc.querySelector(".st-key-workspace_main") || doc.body;
+            fbPopupObserver = new MutationObserver(function () {
+              if (pop.classList.contains("show") && currentSentId) {
+                const updatedSent = doc.querySelector(`.sent[data-sent-id="${currentSentId}"]`);
+                if (updatedSent) {
+                  currentSentEl = updatedSent;
+                  if (isPinned) {
+                    updatedSent.classList.add("active-pinned");
+                  }
+                  const card = updatedSent.querySelector(".fb-card");
+                  if (card && popBody && popBody.innerHTML !== card.innerHTML) {
+                    popBody.innerHTML = card.innerHTML;
+                  }
+                  reposition();
+                } else if (!isPinned && !isMouseOverPopup) {
+                  hide(true);
+                }
+              }
+            });
+            fbPopupObserver.observe(targetRoot, { childList: true, subtree: true });
+          }
+          function stopPopupObserver() {
+            if (fbPopupObserver) {
+              fbPopupObserver.disconnect();
+              fbPopupObserver = null;
+            }
+          }
+
           function hide(force = false) {
             if (isPinned && !force) return;
             isPinned = false;
@@ -1668,6 +1763,7 @@
             clearActivePinnedClass();
             currentSentId = null;
             currentSentEl = null;
+            stopPopupObserver();
             if (hideTimer) {
               clearTimeout(hideTimer);
               hideTimer = null;
@@ -1746,6 +1842,7 @@
             }
 
             reposition();
+            startPopupObserver();
           }
 
           // Close button click
@@ -1844,31 +1941,6 @@
                 reposition();
               }
             });
-
-            // MutationObserver: Streamlit fragment auto-refreshes every 500ms.
-            // When the DOM updates, find the matching sentence and re-anchor!
-            const observer = new MutationObserver(function () {
-              if (pop.classList.contains("show") && currentSentId) {
-                const updatedSent = doc.querySelector(`.sent[data-sent-id="${currentSentId}"]`);
-                if (updatedSent) {
-                  currentSentEl = updatedSent;
-                  if (isPinned) {
-                    updatedSent.classList.add("active-pinned");
-                  }
-                  // Update body content if card changed
-                  const card = updatedSent.querySelector(".fb-card");
-                  if (card && popBody && popBody.innerHTML !== card.innerHTML) {
-                    popBody.innerHTML = card.innerHTML;
-                  }
-                  reposition();
-                } else if (!isPinned && !isMouseOverPopup) {
-                  // Only hide if sentence vanished and mouse isn't in popup
-                  hide(true);
-                }
-              }
-            });
-
-            observer.observe(doc.body, { childList: true, subtree: true });
           }
 
           if (!win.__copyButtonInstalled) {
@@ -1954,12 +2026,32 @@
         }
       }
 
-      // Live workspace scroll-follow, anchored restoration, resize observer, and adjustable split divider
+      // Live workspace controller: health & context disclosures, truthful split divider,
+      // explicit short-viewport fallback, race-free Follow live & scroll-state ownership,
+      // and scoped observers with zero listener/observer leaks.
       function setupParentWorkspaceHelpers() {
         try {
           const win = window.parent;
           if (!win || !win.document) return;
           const doc = win.document;
+
+          function decodeBase64Utf8(b64) {
+            if (!b64) return "";
+            try {
+              const binary = atob(b64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i += 1) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              return new TextDecoder("utf-8").decode(bytes);
+            } catch (e) {
+              try {
+                return decodeURIComponent(escape(atob(b64)));
+              } catch (e2) {
+                return atob(b64);
+              }
+            }
+          }
 
           let savedRatio = 0.60;
           try {
@@ -1973,124 +2065,276 @@
           const state = win.__liveWorkspaceState || {
             followLive: true,
             savedScrollTop: 0,
-            lastAppliedScrollTop: -1,
-            anchorTurnIdx: null,
+            anchorTurnId: null,
+            anchorTurnStart: null,
             anchorOffsetPx: 0,
             feedbackScrollTop: 0,
             lessonKey: "",
             lastPaneEl: null,
             lastPaneSig: "",
             lastFbEl: null,
-            splitRatio: savedRatio,
+            preferredSplitRatio: savedRatio,
+            effectiveSplitRatio: savedRatio,
             draggingDivider: false,
+            shortFallback: false,
+            healthPopoverOpen: false,
+            lastHealthB64: "",
+            userTranscriptScrollUntil: 0,
+            pointerDownOnTranscript: false,
+            programmaticTranscriptUntil: 0,
+            userFeedbackScrollUntil: 0,
+            pointerDownOnFeedback: false,
+            programmaticFeedbackUntil: 0,
           };
-          if (!Number.isFinite(state.splitRatio)) {
-            state.splitRatio = savedRatio;
+          if (!Number.isFinite(state.preferredSplitRatio)) {
+            state.preferredSplitRatio = savedRatio;
           }
           win.__liveWorkspaceState = state;
 
-          function clampSplitRatio(ratio) {
-            let minR = 0.28;
-            let maxR = 0.78;
+          // --- Floating Health Diagnostics Popover ---
+          let healthPopover = doc.getElementById("live-health-popover");
+          if (!healthPopover) {
+            healthPopover = doc.createElement("div");
+            healthPopover.id = "live-health-popover";
+            healthPopover.className = "live-health-popover";
+            healthPopover.setAttribute("role", "dialog");
+            healthPopover.setAttribute("aria-label", "Recording and transcription diagnostics");
+            healthPopover.hidden = true;
+            healthPopover.innerHTML = `
+              <div class="mic-popover-header">
+                <span class="mic-popover-title">Recording &amp; transcription health</span>
+                <button type="button" id="live-health-close-btn" class="mic-popover-close" aria-label="Close health diagnostics">✕ Close</button>
+              </div>
+              <div id="live-health-popover-body" class="mic-popover-body"></div>
+            `;
+            doc.body.appendChild(healthPopover);
+          }
+
+          function positionHealthPopover() {
+            if (!healthPopover || !state.healthPopoverOpen) return;
+            const vw = win.innerWidth || 800;
+            const vh = win.innerHeight || 600;
+            const popWidth = Math.min(380, Math.max(240, vw - 16));
+            const top = Math.min(getDisclosureTopBound(win), Math.max(8, vh - 160));
+            const left = Math.max(8, vw - popWidth - 8);
+            const maxHeight = Math.max(140, Math.min(440, vh - top - 10));
+            healthPopover.style.width = `${Math.round(popWidth)}px`;
+            healthPopover.style.top = `${Math.round(top)}px`;
+            healthPopover.style.left = `${Math.round(left)}px`;
+            healthPopover.style.maxHeight = `${Math.round(maxHeight)}px`;
+          }
+
+          function syncHealthPopoverContent() {
+            const btn = doc.getElementById("live-health-btn");
+            if (!btn) return;
+            btn.setAttribute("aria-expanded", state.healthPopoverOpen ? "true" : "false");
+            const b64 = btn.getAttribute("data-health-b64") || "";
+            if (b64 && b64 !== state.lastHealthB64) {
+              state.lastHealthB64 = b64;
+              const body = doc.getElementById("live-health-popover-body");
+              if (body) {
+                body.innerHTML = decodeBase64Utf8(b64);
+              }
+            }
+          }
+
+          function setHealthPopoverOpen(open) {
+            state.healthPopoverOpen = Boolean(open);
+            if (state.healthPopoverOpen && win.__closeMicPopover) {
+              win.__closeMicPopover();
+            }
+            syncHealthPopoverContent();
+            if (healthPopover) {
+              healthPopover.hidden = !state.healthPopoverOpen;
+              if (state.healthPopoverOpen) {
+                positionHealthPopover();
+              }
+            }
+          }
+          win.__closeHealthPopover = () => setHealthPopoverOpen(false);
+
+          // Context popover vertical offset & max-height are enforced via CSS in Live teaching.
+          function positionContextPopovers() {}
+
+          // --- Split Ratio & Short-Viewport Fallback ---
+          const SHORT_VIEWPORT_HEIGHT_PX = 320;
+          const MIN_WORKSPACE_HEIGHT_PX = 184;
+          const DIVIDER_HEIGHT_PX = 14;
+
+          function evaluateShortFallback() {
+            const isLive = Boolean(doc.getElementById("live-transcript-pane") || doc.getElementById("live-feedback-pane"));
+            if (!isLive) {
+              if (state.shortFallback) {
+                state.shortFallback = false;
+                doc.documentElement.classList.remove("live-short-fallback");
+              }
+              return false;
+            }
+            const vh = win.innerHeight || 600;
             const main = doc.querySelector(".st-key-workspace_main");
-            if (main) {
+            const wsTop = main ? Math.max(0, main.getBoundingClientRect().top) : 110;
+            const availableH = vh - wsTop - 4;
+            const nextShort = vh <= SHORT_VIEWPORT_HEIGHT_PX || availableH < MIN_WORKSPACE_HEIGHT_PX;
+            if (nextShort !== state.shortFallback) {
+              state.shortFallback = nextShort;
+              doc.documentElement.classList.toggle("live-short-fallback", nextShort);
+            }
+            return nextShort;
+          }
+
+          function computeEffectiveSplitRatio(preferred) {
+            let minR = 0.25;
+            let maxR = 0.80;
+            const main = doc.querySelector(".st-key-workspace_main");
+            if (main && !state.shortFallback) {
               const totalH = main.getBoundingClientRect().height || 0;
-              if (totalH > 220) {
-                const minTopPx = totalH < 360 ? 115 : 135;
-                const minBotPx = totalH < 360 ? 92 : 110;
-                minR = Math.max(0.25, Math.min(0.55, minTopPx / totalH));
-                maxR = Math.min(0.80, Math.max(0.45, 1 - (minBotPx / totalH)));
+              const panelSum = Math.max(0, totalH - DIVIDER_HEIGHT_PX);
+              if (panelSum >= 140) {
+                const minTopPx = Math.min(110, Math.max(76, Math.floor(panelSum * 0.32)));
+                const minBotPx = Math.min(90, Math.max(68, Math.floor(panelSum * 0.28)));
+                minR = Math.max(0.25, Math.min(0.55, minTopPx / panelSum));
+                maxR = Math.min(0.80, Math.max(0.45, 1 - (minBotPx / panelSum)));
                 if (minR > maxR) {
-                  minR = 0.55;
-                  maxR = 0.65;
+                  minR = 0.52;
+                  maxR = 0.62;
                 }
               }
             }
-            return Math.max(minR, Math.min(maxR, ratio));
+            return Math.max(minR, Math.min(maxR, preferred));
           }
 
           function applySplitRatio(ratio, persist = false) {
-            const effective = clampSplitRatio(ratio);
+            const clampedPref = Math.max(0.25, Math.min(0.80, ratio));
             if (persist) {
-              state.splitRatio = Math.max(0.25, Math.min(0.80, ratio));
+              state.preferredSplitRatio = clampedPref;
               try {
-                win.localStorage.setItem("esl_live_split_ratio", state.splitRatio.toFixed(3));
+                win.localStorage.setItem("esl_live_split_ratio", state.preferredSplitRatio.toFixed(3));
               } catch (e) {}
             }
+            const effective = computeEffectiveSplitRatio(state.preferredSplitRatio);
+            state.effectiveSplitRatio = effective;
+
             const main = doc.querySelector(".st-key-workspace_main");
             if (main) {
               const topWeight = Math.round(effective * 1000);
               const botWeight = Math.max(100, 1000 - topWeight);
-              const curTop = main.style.getPropertyValue("--live-split-top");
-              if (curTop !== String(topWeight)) {
+              if (main.style.getPropertyValue("--live-split-top") !== String(topWeight)) {
                 main.style.setProperty("--live-split-top", String(topWeight));
                 main.style.setProperty("--live-split-bottom", String(botWeight));
               }
             }
+            const topPct = Math.round(effective * 100);
+            const botPct = 100 - topPct;
             const divider = doc.getElementById("live-split-divider");
-            if (divider) {
-              const pct = Math.round(effective * 100);
-              if (divider.getAttribute("aria-valuenow") !== String(pct)) {
-                divider.setAttribute("aria-valuenow", String(pct));
+            if (divider && divider.getAttribute("aria-valuenow") !== String(topPct)) {
+              divider.setAttribute("aria-valuenow", String(topPct));
+            }
+            const ratioLabel = doc.getElementById("live-split-ratio");
+            if (ratioLabel) {
+              const nextText = `${topPct}/${botPct}`;
+              if (ratioLabel.textContent !== nextText) {
+                ratioLabel.textContent = nextText;
               }
             }
             const resetBtn = doc.getElementById("live-split-reset-btn");
             if (resetBtn) {
-              const isDefault = Math.abs(state.splitRatio - 0.60) < 0.015;
-              const nextHidden = isDefault;
-              if (resetBtn.hidden !== nextHidden) {
-                resetBtn.hidden = nextHidden;
+              const isDefault = Math.abs(state.preferredSplitRatio - 0.60) < 0.015;
+              if (resetBtn.hidden !== isDefault) {
+                resetBtn.hidden = isDefault;
               }
             }
+          }
+
+          // --- Race-Free Scroll-State Ownership & Stable Anchoring ---
+          function isTranscriptUserIntent() {
+            return state.pointerDownOnTranscript || performance.now() <= state.userTranscriptScrollUntil;
+          }
+          function isFeedbackUserIntent() {
+            return state.pointerDownOnFeedback || performance.now() <= state.userFeedbackScrollUntil;
           }
 
           function captureTranscriptAnchor(pane) {
             if (!pane) return;
             const paneRect = pane.getBoundingClientRect();
-            const turns = pane.querySelectorAll(".live-turn[data-turn-idx]");
+            const turns = pane.querySelectorAll(".live-turn[data-turn-id]");
             for (let i = 0; i < turns.length; i += 1) {
-              const r = turns[i].getBoundingClientRect();
+              const el = turns[i];
+              const r = el.getBoundingClientRect();
               if (r.bottom >= paneRect.top + 2) {
-                state.anchorTurnIdx = turns[i].getAttribute("data-turn-idx");
+                state.anchorTurnId = el.getAttribute("data-turn-id");
+                const rawStart = parseFloat(el.getAttribute("data-turn-start") || "");
+                state.anchorTurnStart = Number.isFinite(rawStart) ? rawStart : null;
                 state.anchorOffsetPx = r.top - paneRect.top;
                 return;
               }
             }
-            state.anchorTurnIdx = null;
+            state.anchorTurnId = null;
+            state.anchorTurnStart = null;
             state.anchorOffsetPx = 0;
+          }
+
+          function findAnchorTurnElement(pane) {
+            if (!pane) return null;
+            if (state.anchorTurnId) {
+              const exact = pane.querySelector(`.live-turn[data-turn-id="${state.anchorTurnId.replace(/"/g, '\\"')}"]`);
+              if (exact) return exact;
+            }
+            if (state.anchorTurnStart !== null && Number.isFinite(state.anchorTurnStart)) {
+              const turns = pane.querySelectorAll(".live-turn[data-turn-start]");
+              for (let i = 0; i < turns.length; i += 1) {
+                const s = parseFloat(turns[i].getAttribute("data-turn-start") || "");
+                if (Number.isFinite(s) && s >= state.anchorTurnStart - 0.05) {
+                  return turns[i];
+                }
+              }
+              if (turns.length > 0) {
+                return turns[turns.length - 1];
+              }
+            }
+            return null;
+          }
+
+          function setTranscriptScrollProgrammatic(pane, targetTop) {
+            const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+            const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+            state.programmaticTranscriptUntil = performance.now() + 140;
+            pane.scrollTop = clamped;
+            state.savedScrollTop = pane.scrollTop;
+          }
+
+          function setFeedbackScrollProgrammatic(fbPane, targetTop) {
+            const maxScroll = Math.max(0, fbPane.scrollHeight - fbPane.clientHeight);
+            const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+            state.programmaticFeedbackUntil = performance.now() + 140;
+            fbPane.scrollTop = clamped;
           }
 
           function restoreTranscriptPosition(pane) {
             if (!pane) return;
             const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
             if (state.followLive) {
-              state.lastAppliedScrollTop = maxScroll;
-              pane.scrollTop = maxScroll;
-              state.savedScrollTop = pane.scrollTop;
-              state.lastAppliedScrollTop = pane.scrollTop;
+              setTranscriptScrollProgrammatic(pane, maxScroll);
               return;
             }
             let target = Math.min(state.savedScrollTop, maxScroll);
-            if (state.anchorTurnIdx !== null && state.anchorTurnIdx !== "") {
-              const anchorEl = pane.querySelector(`.live-turn[data-turn-idx="${state.anchorTurnIdx}"]`);
-              if (anchorEl) {
-                const paneRect = pane.getBoundingClientRect();
-                const elRect = anchorEl.getBoundingClientRect();
-                const delta = (elRect.top - paneRect.top) - (state.anchorOffsetPx || 0);
-                target = Math.max(0, Math.min(maxScroll, pane.scrollTop + delta));
-              }
+            const anchorEl = findAnchorTurnElement(pane);
+            if (anchorEl) {
+              const paneRect = pane.getBoundingClientRect();
+              const elRect = anchorEl.getBoundingClientRect();
+              const delta = (elRect.top - paneRect.top) - (state.anchorOffsetPx || 0);
+              target = Math.max(0, Math.min(maxScroll, pane.scrollTop + delta));
             }
-            state.lastAppliedScrollTop = target;
-            pane.scrollTop = target;
-            state.savedScrollTop = pane.scrollTop;
-            state.lastAppliedScrollTop = pane.scrollTop;
+            setTranscriptScrollProgrammatic(pane, target);
           }
 
           function syncFollowButton() {
             const btn = doc.getElementById("follow-live-toggle-btn");
             if (!btn) return;
             const nextPressed = state.followLive ? "true" : "false";
-            const nextLabel = state.followLive ? "Follow live: On" : "Resume following";
+            const nextLabel = state.followLive ? "● Follow" : "↻ Resume";
+            const nextTitle = state.followLive
+              ? "Following live speech (click to pause)"
+              : "Paused reading history (click to resume following latest speech)";
             if (btn.getAttribute("aria-pressed") !== nextPressed) {
               btn.setAttribute("aria-pressed", nextPressed);
             }
@@ -2103,39 +2347,67 @@
             if (btn.textContent !== nextLabel) {
               btn.textContent = nextLabel;
             }
+            if (btn.title !== nextTitle) {
+              btn.title = nextTitle;
+            }
           }
 
+          // Track observed ResizeObserver targets cleanly so old nodes are unobserved on view switch
+          let observedPane = null;
+          let observedFb = null;
+          let observedWsMain = null;
           let paneResizeObserver = win.__livePaneResizeObserver || null;
-          function observePanes(pane, fbPane) {
+
+          function ensureResizeObservation(pane, fbPane, wsMain) {
             if (typeof win.ResizeObserver === "undefined") return;
             if (!paneResizeObserver) {
               paneResizeObserver = new win.ResizeObserver(() => {
+                evaluateShortFallback();
+                applySplitRatio(state.preferredSplitRatio, false);
                 const p = doc.getElementById("live-transcript-pane");
-                if (p) {
+                if (p && !isTranscriptUserIntent()) {
                   restoreTranscriptPosition(p);
                 }
                 const fb = doc.getElementById("live-feedback-pane");
-                if (fb && state.feedbackScrollTop > 0) {
-                  const fbMax = Math.max(0, fb.scrollHeight - fb.clientHeight);
-                  if (Math.abs(fb.scrollTop - Math.min(state.feedbackScrollTop, fbMax)) > 4) {
-                    fb.scrollTop = Math.min(state.feedbackScrollTop, fbMax);
-                  }
+                if (fb && !isFeedbackUserIntent() && state.feedbackScrollTop > 0) {
+                  setFeedbackScrollProgrammatic(fb, state.feedbackScrollTop);
                 }
               });
               win.__livePaneResizeObserver = paneResizeObserver;
             }
-            if (pane && !pane.__resizeObserved) {
-              pane.__resizeObserved = true;
-              paneResizeObserver.observe(pane);
+            if (observedPane && observedPane !== pane) {
+              paneResizeObserver.unobserve(observedPane);
+              observedPane = null;
             }
-            if (fbPane && !fbPane.__resizeObserved) {
-              fbPane.__resizeObserved = true;
+            if (pane && observedPane !== pane) {
+              paneResizeObserver.observe(pane);
+              observedPane = pane;
+            }
+            if (observedFb && observedFb !== fbPane) {
+              paneResizeObserver.unobserve(observedFb);
+              observedFb = null;
+            }
+            if (fbPane && observedFb !== fbPane) {
               paneResizeObserver.observe(fbPane);
+              observedFb = fbPane;
+            }
+            if (observedWsMain && observedWsMain !== wsMain) {
+              paneResizeObserver.unobserve(observedWsMain);
+              observedWsMain = null;
+            }
+            if (wsMain && observedWsMain !== wsMain) {
+              paneResizeObserver.observe(wsMain);
+              observedWsMain = wsMain;
             }
           }
 
-          function applyScrollState(force = false) {
-            applySplitRatio(state.splitRatio, false);
+          function reconcileWorkspace(force = false) {
+            syncHealthPopoverContent();
+            evaluateShortFallback();
+            applySplitRatio(state.preferredSplitRatio, false);
+            positionContextPopovers();
+
+            const wsMain = doc.querySelector(".st-key-workspace_main");
             const pane = doc.getElementById("live-transcript-pane");
             if (pane) {
               const key = pane.getAttribute("data-lesson-key") || "";
@@ -2143,21 +2415,26 @@
               const sig = `${key}|${turnCount}|${pane.scrollHeight}|${pane.clientHeight}`;
               const paneChanged = force || pane !== state.lastPaneEl || sig !== state.lastPaneSig;
 
+              // Deliberately reset reading state when switching to a different lesson
               if (key && state.lessonKey && key !== state.lessonKey) {
                 state.followLive = true;
                 state.savedScrollTop = 0;
-                state.lastAppliedScrollTop = -1;
-                state.anchorTurnIdx = null;
+                state.anchorTurnId = null;
+                state.anchorTurnStart = null;
                 state.anchorOffsetPx = 0;
+                state.feedbackScrollTop = 0;
               }
               if (key) {
                 state.lessonKey = key;
               }
 
-              if (paneChanged) {
+              if (paneChanged && !isTranscriptUserIntent()) {
                 state.lastPaneEl = pane;
                 state.lastPaneSig = sig;
                 restoreTranscriptPosition(pane);
+              } else if (pane !== state.lastPaneEl) {
+                state.lastPaneEl = pane;
+                state.lastPaneSig = sig;
               }
             } else {
               state.lastPaneEl = null;
@@ -2166,32 +2443,113 @@
 
             const fbPane = doc.getElementById("live-feedback-pane");
             if (fbPane) {
-              if (fbPane !== state.lastFbEl) {
+              if (force || fbPane !== state.lastFbEl) {
                 state.lastFbEl = fbPane;
-                if (state.feedbackScrollTop > 0) {
-                  const fbMax = Math.max(0, fbPane.scrollHeight - fbPane.clientHeight);
-                  fbPane.scrollTop = Math.min(state.feedbackScrollTop, fbMax);
+                if (!isFeedbackUserIntent() && state.feedbackScrollTop > 0) {
+                  setFeedbackScrollProgrammatic(fbPane, state.feedbackScrollTop);
                 }
               }
             } else {
               state.lastFbEl = null;
             }
-            observePanes(pane, fbPane);
+
+            ensureResizeObservation(pane, fbPane, wsMain);
             syncFollowButton();
           }
 
           if (!win.__liveWorkspaceInstalled) {
             win.__liveWorkspaceInstalled = true;
 
+            // --- Explicit User Scroll Intent Listeners ---
+            doc.addEventListener("wheel", (e) => {
+              const t = e.target;
+              if (!t || !t.closest) return;
+              if (t.closest("#live-transcript-pane")) {
+                state.userTranscriptScrollUntil = performance.now() + 700;
+              } else if (t.closest("#live-feedback-pane")) {
+                state.userFeedbackScrollUntil = performance.now() + 700;
+              }
+            }, { capture: true, passive: true });
+
+            doc.addEventListener("touchstart", (e) => {
+              const t = e.target;
+              if (!t || !t.closest) return;
+              if (t.closest("#live-transcript-pane")) {
+                state.userTranscriptScrollUntil = performance.now() + 900;
+              } else if (t.closest("#live-feedback-pane")) {
+                state.userFeedbackScrollUntil = performance.now() + 900;
+              }
+            }, { capture: true, passive: true });
+
+            doc.addEventListener("touchmove", (e) => {
+              const t = e.target;
+              if (!t || !t.closest) return;
+              if (t.closest("#live-transcript-pane")) {
+                state.userTranscriptScrollUntil = performance.now() + 900;
+              } else if (t.closest("#live-feedback-pane")) {
+                state.userFeedbackScrollUntil = performance.now() + 900;
+              }
+            }, { capture: true, passive: true });
+
+            doc.addEventListener("pointerdown", (e) => {
+              const t = e.target;
+              if (!t || !t.closest) return;
+              if (t.closest("#live-transcript-pane")) {
+                state.pointerDownOnTranscript = true;
+                state.userTranscriptScrollUntil = performance.now() + 1000;
+              } else if (t.closest("#live-feedback-pane")) {
+                state.pointerDownOnFeedback = true;
+                state.userFeedbackScrollUntil = performance.now() + 1000;
+              }
+            }, true);
+
+            const clearPanePointer = () => {
+              if (state.pointerDownOnTranscript) {
+                state.pointerDownOnTranscript = false;
+                state.userTranscriptScrollUntil = Math.max(state.userTranscriptScrollUntil, performance.now() + 350);
+              }
+              if (state.pointerDownOnFeedback) {
+                state.pointerDownOnFeedback = false;
+                state.userFeedbackScrollUntil = Math.max(state.userFeedbackScrollUntil, performance.now() + 350);
+              }
+            };
+            win.addEventListener("pointerup", clearPanePointer, true);
+            win.addEventListener("pointercancel", clearPanePointer, true);
+
+            doc.addEventListener("keydown", (e) => {
+              const navKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+              if (!navKeys.includes(e.key)) return;
+              const active = doc.activeElement;
+              if (!active) return;
+              if (active.id === "live-transcript-pane") {
+                if (e.key === "End") {
+                  state.followLive = true;
+                  state.anchorTurnId = null;
+                  state.anchorTurnStart = null;
+                  state.anchorOffsetPx = 0;
+                  syncFollowButton();
+                  restoreTranscriptPosition(active);
+                  return;
+                }
+                state.userTranscriptScrollUntil = performance.now() + 700;
+              } else if (active.id === "live-feedback-pane") {
+                state.userFeedbackScrollUntil = performance.now() + 700;
+              }
+            }, true);
+
+            // --- Single Scroll Event Owner ---
             doc.addEventListener("scroll", (e) => {
               const target = e.target;
               if (!target || !target.id) return;
+              const now = performance.now();
               if (target.id === "live-transcript-pane") {
-                const currentTop = target.scrollTop;
-                // Ignore the scroll event fired by our own programmatic scrollTop assignment.
-                if (state.lastAppliedScrollTop >= 0 && Math.abs(currentTop - state.lastAppliedScrollTop) <= 2) {
+                if (now <= state.programmaticTranscriptUntil && !isTranscriptUserIntent()) {
                   return;
                 }
+                if (!isTranscriptUserIntent()) {
+                  return;
+                }
+                const currentTop = target.scrollTop;
                 const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
                 const distFromBottom = maxScroll - currentTop;
                 state.savedScrollTop = currentTop;
@@ -2202,47 +2560,92 @@
                 if (!state.followLive) {
                   captureTranscriptAnchor(target);
                 }
-                state.lastAppliedScrollTop = -1;
               } else if (target.id === "live-feedback-pane") {
+                if (now <= state.programmaticFeedbackUntil && !isFeedbackUserIntent()) {
+                  return;
+                }
+                if (!isFeedbackUserIntent()) {
+                  return;
+                }
                 state.feedbackScrollTop = target.scrollTop;
               }
             }, true);
 
+            // --- Click Handlers (Follow, Reset, Health Popover) ---
             doc.addEventListener("click", (e) => {
-              const resetBtn = e.target && e.target.closest ? e.target.closest("#live-split-reset-btn") : null;
+              const t = e.target;
+              if (!t || !t.closest) return;
+
+              const healthClose = t.closest("#live-health-close-btn");
+              if (healthClose) {
+                e.preventDefault();
+                e.stopPropagation();
+                setHealthPopoverOpen(false);
+                return;
+              }
+
+              const healthTrigger = t.closest("#live-health-btn, #live-critical-banner");
+              if (healthTrigger) {
+                e.preventDefault();
+                e.stopPropagation();
+                setHealthPopoverOpen(!state.healthPopoverOpen);
+                return;
+              }
+
+              const resetBtn = t.closest("#live-split-reset-btn");
               if (resetBtn) {
                 e.preventDefault();
                 e.stopPropagation();
                 applySplitRatio(0.60, true);
-                applyScrollState(true);
+                reconcileWorkspace(true);
                 return;
               }
-              const btn = e.target && e.target.closest ? e.target.closest("#follow-live-toggle-btn") : null;
-              if (!btn) return;
-              e.preventDefault();
-              state.followLive = !state.followLive;
-              if (!state.followLive) {
-                const pane = doc.getElementById("live-transcript-pane");
-                if (pane) {
-                  state.savedScrollTop = pane.scrollTop;
-                  captureTranscriptAnchor(pane);
+
+              const followBtn = t.closest("#follow-live-toggle-btn");
+              if (followBtn) {
+                e.preventDefault();
+                state.followLive = !state.followLive;
+                if (!state.followLive) {
+                  const pane = doc.getElementById("live-transcript-pane");
+                  if (pane) {
+                    state.savedScrollTop = pane.scrollTop;
+                    captureTranscriptAnchor(pane);
+                  }
+                } else {
+                  state.anchorTurnId = null;
+                  state.anchorTurnStart = null;
+                  state.anchorOffsetPx = 0;
                 }
-              } else {
-                state.anchorTurnIdx = null;
-                state.anchorOffsetPx = 0;
-              }
-              syncFollowButton();
-              if (state.followLive) {
-                applyScrollState(true);
+                syncFollowButton();
+                if (state.followLive) {
+                  reconcileWorkspace(true);
+                }
+                return;
               }
             });
 
+            // Close Health popover on outside click or Escape
+            doc.addEventListener("mousedown", (e) => {
+              if (!state.healthPopoverOpen) return;
+              const pop = doc.getElementById("live-health-popover");
+              if (pop && pop.contains(e.target)) return;
+              if (e.target && e.target.closest && e.target.closest("#live-health-btn, #live-critical-banner")) return;
+              setHealthPopoverOpen(false);
+            });
+
+            doc.addEventListener("keydown", (e) => {
+              if (e.key === "Escape" && state.healthPopoverOpen) {
+                setHealthPopoverOpen(false);
+              }
+            });
+
+            // --- Divider Double-Click, Pointer Drag (with capture), and Keyboard ---
             doc.addEventListener("dblclick", (e) => {
               const divider = e.target && e.target.closest ? e.target.closest("#live-split-divider") : null;
               if (!divider) return;
               e.preventDefault();
               applySplitRatio(0.60, true);
-              applyScrollState(true);
+              reconcileWorkspace(true);
             });
 
             doc.addEventListener("pointerdown", (e) => {
@@ -2252,6 +2655,9 @@
               e.preventDefault();
               state.draggingDivider = true;
               divider.classList.add("dragging");
+              try {
+                divider.setPointerCapture(e.pointerId);
+              } catch (err) {}
               doc.body.style.userSelect = "none";
               doc.body.style.cursor = "row-resize";
             });
@@ -2273,7 +2679,7 @@
               if (divider) divider.classList.remove("dragging");
               doc.body.style.userSelect = "";
               doc.body.style.cursor = "";
-              applyScrollState(true);
+              reconcileWorkspace(true);
             };
             win.addEventListener("pointerup", stopDividerDrag);
             win.addEventListener("pointercancel", stopDividerDrag);
@@ -2284,61 +2690,86 @@
                 : null;
               if (!divider) return;
               let nextRatio = null;
-              if (e.key === "ArrowUp") nextRatio = state.splitRatio - 0.05;
-              else if (e.key === "ArrowDown") nextRatio = state.splitRatio + 0.05;
-              else if (e.key === "PageUp") nextRatio = state.splitRatio - 0.10;
-              else if (e.key === "PageDown") nextRatio = state.splitRatio + 0.10;
+              if (e.key === "ArrowUp") nextRatio = state.preferredSplitRatio - 0.05;
+              else if (e.key === "ArrowDown") nextRatio = state.preferredSplitRatio + 0.05;
+              else if (e.key === "PageUp") nextRatio = state.preferredSplitRatio - 0.10;
+              else if (e.key === "PageDown") nextRatio = state.preferredSplitRatio + 0.10;
               else if (e.key === "Home") nextRatio = 0.25;
               else if (e.key === "End") nextRatio = 0.80;
               else if (e.key === "0" || e.key === "Enter") nextRatio = 0.60;
               if (nextRatio !== null) {
                 e.preventDefault();
                 applySplitRatio(nextRatio, true);
-                applyScrollState(true);
+                reconcileWorkspace(true);
               }
             });
 
             win.addEventListener("resize", () => {
-              applySplitRatio(state.splitRatio, false);
-              const pane = doc.getElementById("live-transcript-pane");
-              if (pane) {
-                restoreTranscriptPosition(pane);
+              if (state.healthPopoverOpen) {
+                positionHealthPopover();
               }
+              reconcileWorkspace(false);
             });
 
+            // --- Scoped Mutation Observers (No document.body subtree observer) ---
             let scheduled = false;
-            const scheduleApply = () => {
+            const scheduleReconcile = () => {
               if (scheduled) return;
               scheduled = true;
               win.requestAnimationFrame(() => {
                 scheduled = false;
-                applyScrollState(false);
+                reconcileWorkspace(false);
               });
             };
 
-            const wsObserver = new MutationObserver(() => {
-              const pane = doc.getElementById("live-transcript-pane");
-              const fbPane = doc.getElementById("live-feedback-pane");
-              if (!pane && !fbPane) {
-                state.lastPaneEl = null;
-                state.lastPaneSig = "";
-                state.lastFbEl = null;
-                return;
+            let scopedWsObserver = null;
+            let attachedWsRoot = null;
+            let scopedHeaderObserver = null;
+            let attachedHeaderRoot = null;
+
+            function attachScopedObservers() {
+              const wsRoot = doc.querySelector(".st-key-workspace_main");
+              if (wsRoot && wsRoot !== attachedWsRoot) {
+                if (scopedWsObserver) scopedWsObserver.disconnect();
+                attachedWsRoot = wsRoot;
+                scopedWsObserver = new MutationObserver(scheduleReconcile);
+                scopedWsObserver.observe(wsRoot, { childList: true, subtree: true });
+              } else if (!wsRoot && scopedWsObserver) {
+                scopedWsObserver.disconnect();
+                scopedWsObserver = null;
+                attachedWsRoot = null;
               }
-              const sig = pane
-                ? `${pane.getAttribute("data-lesson-key") || ""}|${pane.getAttribute("data-turn-count") || ""}|${pane.scrollHeight}|${pane.clientHeight}`
-                : "";
-              if (pane !== state.lastPaneEl || sig !== state.lastPaneSig || fbPane !== state.lastFbEl) {
-                scheduleApply();
-              } else {
-                applySplitRatio(state.splitRatio, false);
-                syncFollowButton();
+              const hdrRoot = doc.querySelector(".st-key-shared_header");
+              if (hdrRoot && hdrRoot !== attachedHeaderRoot) {
+                if (scopedHeaderObserver) scopedHeaderObserver.disconnect();
+                attachedHeaderRoot = hdrRoot;
+                scopedHeaderObserver = new MutationObserver(() => {
+                  syncHealthPopoverContent();
+                });
+                scopedHeaderObserver.observe(hdrRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-health-b64"] });
               }
+            }
+
+            // Watch direct children of doc.body (non-subtree) ONLY for BaseWeb popover portals
+            const portalObserver = new MutationObserver(() => {
+              attachScopedObservers();
+              win.requestAnimationFrame(positionContextPopovers);
             });
-            wsObserver.observe(doc.body, { childList: true, subtree: true });
+            portalObserver.observe(doc.body, { childList: true, subtree: false });
+
+            // Watch only the top-level vertical block (non-subtree) for view switches (Live <-> Full tools)
+            const mainVertical = doc.querySelector('[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]');
+            if (mainVertical) {
+              const viewSwitchObserver = new MutationObserver(() => {
+                attachScopedObservers();
+                scheduleReconcile();
+              });
+              viewSwitchObserver.observe(mainVertical, { childList: true, subtree: false });
+            }
+            attachScopedObservers();
           }
 
-          applyScrollState(false);
+          reconcileWorkspace(false);
         } catch (e) {
           console.warn("Could not install live workspace helpers:", e);
         }
