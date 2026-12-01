@@ -12,6 +12,7 @@ with, so a track is identified by the speaker word anywhere in its filename
 
 import json
 import os
+import tempfile
 
 LESSON_AUDIO_EXTS = {".wav", ".m4a", ".webm", ".ogg", ".mp4", ".mp3"}
 SOURCES = ("student", "teacher")
@@ -315,6 +316,19 @@ def write_lesson_meta(lesson_dir, student=None, **extra):
     if student:
         payload["student"] = student
     payload.update(extra)
-    with open(os.path.join(lesson_dir, LESSON_META_NAME), "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    target = os.path.join(lesson_dir, LESSON_META_NAME)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=lesson_dir, prefix=".lesson_meta_", suffix=".tmp", delete=False
+        ) as f:
+            tmp_path = f.name
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, target)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
     return payload

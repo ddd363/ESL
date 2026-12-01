@@ -66,6 +66,7 @@ import lesson_audio
 import lesson_library
 import lesson_turns
 import live_runtime
+import live_workspace
 from feedback_retrospective import (
     atomic_save_feedback,
     create_retrospective_snapshot,
@@ -776,6 +777,8 @@ def collect_raw_deepgram_words():
     words = live_runtime.get_provider_manager().collect_raw_words("deepgram")
     if not words:
         words = list(st.session_state.get("lesson_words_deepgram", []))
+    if not words and st.session_state.get("lesson_words"):
+        words = list(st.session_state.get("lesson_words", []))
     words.sort(key=lambda w: (w.get("start") or 0.0))
     return words
 
@@ -813,6 +816,33 @@ def get_captured_audio_clock():
     if recorders:
         return max((r.seconds_captured for r in recorders.values() if hasattr(r, "seconds_captured")), default=0.0)
     return 0.0
+
+
+def collect_raw_transcript_snapshot():
+    """Compute one deterministic raw snapshot per refresh for display, copy, autosave, and inspection."""
+    lesson_loaded = bool(st.session_state.get("lesson_loaded"))
+    raw_dg = collect_raw_deepgram_words()
+    raw_gl = collect_raw_gladia_words()
+    raw_aai = collect_raw_assemblyai_words()
+    audio_clock = get_captured_audio_clock()
+
+    if lesson_loaded and st.session_state.get("lesson_words"):
+        consensus_words = list(st.session_state.lesson_words)
+    else:
+        consensus_words = live_runtime.assemble_live_words(raw_dg, raw_gl, raw_aai, audio_clock)
+
+    source_words = consensus_words if consensus_words else raw_dg
+    turns = group_turns(source_words)
+    interim = interim_by_source() if st.session_state.get("lesson_state") == "recording" else {}
+    return {
+        "raw_dg": raw_dg,
+        "raw_gl": raw_gl,
+        "raw_aai": raw_aai,
+        "audio_clock": audio_clock,
+        "consensus_words": consensus_words,
+        "turns": turns,
+        "interim": interim,
+    }
 
 
 def collect_lesson_words():
@@ -952,7 +982,7 @@ def sync_transcript_to_obsidian(lesson_dir, text):
         log_event("obsidian_sync_error", lesson_dir=lesson_dir, error=str(e))
 
 
-def autosave_lesson(force=False):
+def autosave_lesson(force=False, snapshot=None):
     lesson_dir = st.session_state.get("lesson_dir")
     if not lesson_dir:
         return
@@ -960,11 +990,22 @@ def autosave_lesson(force=False):
     last = st.session_state.get("autosave_last_at")
     if not force and last is not None and now - last < AUTOSAVE_INTERVAL_S:
         return
-    consensus_words = collect_lesson_words()
-    raw_dg = collect_raw_deepgram_words()
+    if snapshot is not None:
+        consensus_words = snapshot["consensus_words"]
+        raw_dg = snapshot["raw_dg"]
+        raw_gl = snapshot["raw_gl"]
+        raw_aai = snapshot["raw_aai"]
+        base_turns = snapshot["turns"]
+    else:
+        consensus_words = collect_lesson_words()
+        raw_dg = collect_raw_deepgram_words()
+        raw_gl = collect_raw_gladia_words()
+        raw_aai = collect_raw_assemblyai_words()
+        base_turns = group_turns(consensus_words if consensus_words else raw_dg)
     if not consensus_words and not raw_dg and not force:
         return
-    turns = group_turns(consensus_words if consensus_words else raw_dg)
+    # Shallow copy turns so legacy DeepSeek utterance overrides never mutate the raw snapshot.
+    turns = [dict(t) for t in base_turns]
 
     # Safety guard: Never overwrite an existing non-empty transcript with an empty one
     t_path = lesson_transcript_path(lesson_dir)
@@ -1000,12 +1041,10 @@ def autosave_lesson(force=False):
             with open(os.path.join(lesson_dir, "words_consensus.json"), "w", encoding="utf-8") as f:
                 json.dump({"version": 2, "words": consensus_words}, f, ensure_ascii=False)
         # Raw Gladia words saved to words_gladia.json
-        raw_gl = collect_raw_gladia_words()
         if raw_gl:
             with open(os.path.join(lesson_dir, "words_gladia.json"), "w", encoding="utf-8") as f:
                 json.dump({"version": 2, "words": raw_gl}, f, ensure_ascii=False)
         # Raw AssemblyAI words saved to words_assemblyai.json
-        raw_aai = collect_raw_assemblyai_words()
         if raw_aai:
             with open(os.path.join(lesson_dir, "words_assemblyai.json"), "w", encoding="utf-8") as f:
                 json.dump({"version": 2, "words": raw_aai}, f, ensure_ascii=False)
@@ -2125,6 +2164,7 @@ def persist_live_feedback_prompt():
     if not prompt:
         prompt = DEFAULT_LIVE_FEEDBACK_PROMPT
         st.session_state.live_feedback_prompt = prompt
+    st.session_state.saved_live_feedback_prompt = prompt
     try:
         # Write only on a real change. The callback is cheap to trigger and a
         # long-lived session should never end up rewriting this file in a loop.
@@ -2142,6 +2182,7 @@ def persist_live_feedback_prompt():
 
 def reset_live_feedback_prompt_to_default():
     st.session_state.live_feedback_prompt = DEFAULT_LIVE_FEEDBACK_PROMPT
+    st.session_state.saved_live_feedback_prompt = DEFAULT_LIVE_FEEDBACK_PROMPT
     persist_live_feedback_prompt()
 
 
@@ -2720,8 +2761,25 @@ def reset_live_feedback():
 # ---------------------------------------------------------------------------
 def init_session_state():
     defaults = {
+        "workspace_view": live_workspace.DEFAULT_WORKSPACE_VIEW,
+        "workspace_view_choice": live_workspace.DEFAULT_WORKSPACE_VIEW,
+        "full_tools_visited": False,
         "lesson_state": "idle",  # idle | recording | paused | ended
-        "transcript_filter": "Both",  # on-screen display filter; never affects capture
+        "saved_transcript_filter": "Both",
+        "saved_inspection_filter": "All",
+        "inspection_page": 1,
+        "inspection_page_size": live_workspace.DEFAULT_INSPECTOR_PAGE_SIZE,
+        "inspection_snapshot_cache": None,
+        "cached_lessons_list": None,
+        "full_pipeline_last_status": "",
+        "lesson_context_bound_key": None,
+        "lesson_context_draft_focus": [],
+        "lesson_context_draft_objective": "",
+        "active_lesson_focus": [],
+        "active_lesson_objective": "",
+        "lesson_context_cache": {},
+        "lesson_context_refresh_nonce": 0,
+        "live_ai_feedback_items": [],
         "lesson_dir": None,
         "lesson_loaded": False,  # True when the open lesson came off disk, not a mic
         "student_name": "Test",    # whose lesson the next recording belongs to
@@ -2757,8 +2815,7 @@ def init_session_state():
         "full_pipeline_future": None,
         "full_pipeline_error": "",
         "full_pipeline_note": "",
-        "live_feedback_on": False,      # the toggle widget's own key
-        "live_feedback_switch": False,  # mirror of it, safe to read from a fragment
+        "live_feedback_switch": False,  # mirror of toggle, safe to read from a fragment
         "live_feedback_windows": [],    # [[audio_start, audio_end_or_None], ...]
         "live_feedback_was_on": False,  # edge detector for the switch
         "live_feedback": {},            # sentence id -> cached result
@@ -2767,7 +2824,6 @@ def init_session_state():
         "retrospective_run": None,      # immutable snapshot for retrospective prompt evaluation
         "live_feedback_calls": 0,
         "live_feedback_errors": 0,
-        "deepseek_consensus_on": False,
         "deepseek_consensus_switch": False,
         "deepseek_utterances": {},
         "deepseek_utterance_futures": {},
@@ -2775,8 +2831,17 @@ def init_session_state():
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    if "saved_live_feedback_prompt" not in st.session_state:
+        st.session_state.saved_live_feedback_prompt = (
+            st.session_state.get("live_feedback_prompt") or load_persisted_live_feedback_prompt()
+        )
     if "live_feedback_prompt" not in st.session_state:
-        st.session_state.live_feedback_prompt = load_persisted_live_feedback_prompt()
+        st.session_state.live_feedback_prompt = st.session_state.saved_live_feedback_prompt
+    # Preserve replay_harness.py initial overrides if it set transcript_filter or live_feedback_on before init.
+    if "transcript_filter" in st.session_state and st.session_state.saved_transcript_filter == "Both":
+        st.session_state.saved_transcript_filter = st.session_state.transcript_filter
+    if "live_feedback_on" in st.session_state and not st.session_state.live_feedback_switch:
+        st.session_state.live_feedback_switch = bool(st.session_state.live_feedback_on)
     if "student_roster" not in st.session_state:
         st.session_state.student_roster = lesson_library.load_students()
     if "student_choice" not in st.session_state:
@@ -2790,11 +2855,118 @@ def init_session_state():
 
     # Seamless re-attach if Streamlit session reconnected mid-lesson
     active_session = live_runtime.get_active_session()
-    if active_session and active_session.state == "recording":
-        st.session_state.lesson_state = "recording"
+    if active_session and active_session.state in ("recording", "paused"):
+        st.session_state.lesson_state = active_session.state
         st.session_state.lesson_dir = active_session.lesson_dir
+        st.session_state.lesson_loaded = False
         if active_session.student:
             st.session_state.student_name = active_session.student
+
+
+def get_current_lesson_identity():
+    active_session = live_runtime.get_active_session()
+    active_student = active_session.student if active_session else ""
+    return live_workspace.resolve_lesson_identity(
+        lesson_dir=st.session_state.get("lesson_dir"),
+        lesson_state=st.session_state.get("lesson_state", "idle"),
+        lesson_loaded=bool(st.session_state.get("lesson_loaded")),
+        active_session_student=active_student,
+        picker_student=st.session_state.get("student_name") or "",
+    )
+
+
+def _lesson_context_widget_keys(identity):
+    key_source = "draft" if identity["is_draft"] else identity["lesson_key"]
+    digest = hashlib.sha1(key_source.encode("utf-8")).hexdigest()[:10]
+    return f"ctx_focus_{digest}", f"ctx_obj_{digest}"
+
+
+def sync_lesson_context_for_identity(identity):
+    """Synchronize active non-widget lesson context values with the active lesson or draft."""
+    if identity["is_draft"]:
+        if st.session_state.get("lesson_context_bound_key") != "draft":
+            st.session_state.active_lesson_focus = list(
+                st.session_state.get("lesson_context_draft_focus") or []
+            )
+            st.session_state.active_lesson_objective = (
+                st.session_state.get("lesson_context_draft_objective") or ""
+            )
+            st.session_state.lesson_context_bound_key = "draft"
+        return
+
+    if st.session_state.get("lesson_context_bound_key") != identity["lesson_key"]:
+        meta = live_workspace.read_lesson_context_meta(identity["lesson_dir"])
+        st.session_state.active_lesson_focus = list(meta["focus_areas"])
+        st.session_state.active_lesson_objective = meta["objective"]
+        st.session_state.lesson_context_bound_key = identity["lesson_key"]
+
+
+def on_lesson_context_changed(focus_key=None, obj_key=None):
+    """Persist focus areas and objective edits for the current lesson (or update pre-recording draft)."""
+    identity = get_current_lesson_identity()
+    expected_key = "draft" if identity["is_draft"] else identity["lesson_key"]
+    if st.session_state.get("lesson_context_bound_key") != expected_key:
+        # Ignore stale widget callbacks from a prior lesson or uninitialized render.
+        return
+
+    default_focus_key, default_obj_key = _lesson_context_widget_keys(identity)
+    fkey = focus_key or default_focus_key
+    okey = obj_key or default_obj_key
+
+    raw_focus = st.session_state.get(fkey, st.session_state.get("active_lesson_focus", []))
+    raw_objective = st.session_state.get(okey, st.session_state.get("active_lesson_objective", ""))
+
+    focus = live_workspace.normalize_focus_areas(raw_focus)
+    objective = live_workspace.normalize_objective(raw_objective)
+    st.session_state.active_lesson_focus = focus
+    st.session_state.active_lesson_objective = objective
+
+    if identity["is_draft"]:
+        st.session_state.lesson_context_draft_focus = list(focus)
+        st.session_state.lesson_context_draft_objective = objective
+        return
+
+    lesson_dir = identity.get("lesson_dir")
+    if lesson_dir:
+        try:
+            live_workspace.save_lesson_context_meta(
+                lesson_dir,
+                focus_areas=focus,
+                objective=objective,
+            )
+            log_event(
+                "lesson_context_updated",
+                lesson_dir=lesson_dir,
+                focus_count=len(focus),
+                objective_chars=len(objective),
+            )
+        except Exception as e:
+            log_event("lesson_context_save_error", lesson_dir=lesson_dir, error=str(e))
+
+
+def get_cached_student_context(identity):
+    """Read bounded student context once per lesson or explicit refresh (never in 0.5s ticks)."""
+    vault_root = os.environ.get("ESL_TEACHING_VAULT_ROOT", lesson_library.OBSIDIAN_STUDENTS_DIR)
+    profile_map = live_workspace.default_profile_map_path()
+    cache_key = (
+        identity.get("lesson_key"),
+        identity.get("student"),
+        os.path.abspath(AUDIO_DIR),
+        vault_root,
+        profile_map,
+        st.session_state.get("lesson_context_refresh_nonce", 0),
+    )
+    cache = st.session_state.get("lesson_context_cache") or {}
+    if cache.get("key") != cache_key:
+        data = live_workspace.load_bounded_student_context(
+            identity=identity,
+            audio_root=AUDIO_DIR,
+            vault_root=vault_root,
+            profile_map_path=profile_map,
+        )
+        st.session_state.lesson_context_cache = {"key": cache_key, "data": data}
+        return data
+    return cache.get("data") or {}
 
 
 def parse_recorder_value(value):
@@ -2835,15 +3007,32 @@ def handle_recorder_event(payload):
         else:
             st.session_state.lesson_dir = new_lesson_dir(student_name)
 
-        # Ensure lesson.json exists so Obsidian sync and history loaders have the metadata
+        # Ensure lesson.json exists with student metadata and any pre-recording context draft
+        draft_focus = live_workspace.normalize_focus_areas(
+            st.session_state.get("lesson_context_draft_focus")
+        )
+        draft_objective = live_workspace.normalize_objective(
+            st.session_state.get("lesson_context_draft_objective")
+        )
         try:
+            extra_meta = {"recorded": datetime.now().strftime("%Y-%m-%d %H:%M")}
+            if draft_focus:
+                extra_meta["focus_areas"] = draft_focus
+            if draft_objective:
+                extra_meta["objective"] = draft_objective
             lesson_library.write_lesson_meta(
                 st.session_state.lesson_dir,
                 student=lesson_library.clean_student_name(student_name),
-                recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                **extra_meta,
             )
         except Exception as e:
             log_event("lesson_meta_write_error", lesson_dir=st.session_state.lesson_dir, error=str(e))
+
+        st.session_state.active_lesson_focus = list(draft_focus)
+        st.session_state.active_lesson_objective = draft_objective
+        st.session_state.lesson_context_draft_focus = []
+        st.session_state.lesson_context_draft_objective = ""
+        st.session_state.cached_lessons_list = None
 
         st.session_state.lesson_started_at = datetime.now(timezone.utc)
         st.session_state.lesson_active_seconds = 0
@@ -2886,6 +3075,7 @@ def handle_recorder_event(payload):
             session.write_manifest()
             live_runtime.get_provider_manager().start_streams(source_rates)
 
+        st.session_state.lesson_context_bound_key = get_current_lesson_identity()["lesson_key"]
         log_event("lesson_started", lesson_dir=st.session_state.lesson_dir,
                   student=st.session_state.get("student_name") or "",
                   sources=list(source_rates),
@@ -2941,22 +3131,144 @@ def handle_recorder_event(payload):
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
-def render_styles():
+def render_styles(hide_load_dock=False):
+    hide_dock_css = (
+        ".st-key-full_tools_load_dock { display: none !important; }"
+        if hide_load_dock
+        else ""
+    )
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 2rem; }
+        .block-container { padding-top: 3.6rem; padding-bottom: 1.5rem; overflow-x: hidden; }
+        .workspace-title {
+            font-size: 1.35rem; font-weight: 700; margin: 0; line-height: 1.25;
+            color: #1d2939;
+        }
         .lesson-status {
-            display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
-            font-size: 0.9rem; color: #596273; margin-bottom: 4px;
+            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+            font-size: 0.86rem; color: #596273; margin: 2px 0 6px 0;
         }
         .lesson-status .state {
-            font-weight: 700; padding: 2px 10px; border-radius: 999px; font-size: 0.8rem;
+            font-weight: 700; padding: 2px 10px; border-radius: 999px; font-size: 0.78rem;
         }
         .lesson-status .state.recording { background: #d8f3e7; color: #0f5743; }
         .lesson-status .state.paused { background: #fdf0d5; color: #8a5a10; }
         .lesson-status .state.ended { background: #e4e8ef; color: #384152; }
         .lesson-status .state.idle { background: #e4e8ef; color: #384152; }
+
+        /* Phase 1 Live Teaching Workspace */
+        .live-context-summary {
+            border: 1px solid #d8dee6; border-radius: 10px;
+            padding: 10px 12px; background: #f8fafc;
+            font-size: 0.88rem; line-height: 1.45; color: #202735;
+            margin-top: 4px;
+        }
+        .ctx-meta-row {
+            display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline;
+            margin-bottom: 4px;
+        }
+        .ctx-field { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+        .ctx-label { font-weight: 700; color: #344054; }
+        .ctx-lesson-tag { font-size: 0.78rem; color: #667085; }
+        .ctx-pill {
+            display: inline-block; padding: 1px 8px; border-radius: 999px;
+            background: #e6f4ef; color: #0f5743; font-size: 0.76rem; font-weight: 600;
+            margin-right: 4px;
+        }
+        .ctx-objective-row { margin-bottom: 6px; word-break: break-word; }
+        .ctx-muted { color: #667085; font-style: italic; font-size: 0.84rem; }
+        .ctx-notes-box {
+            max-height: 112px; overflow-y: auto; overflow-x: hidden;
+            overscroll-behavior: contain;
+            border-top: 1px solid #e4e7ec; padding-top: 6px; margin-top: 4px;
+            font-size: 0.83rem; color: #344054;
+        }
+        .ctx-notes-box:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; border-radius: 4px; }
+        .ctx-note-block { margin-bottom: 6px; }
+        .ctx-note-heading { font-weight: 700; font-size: 0.78rem; color: #475467; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 2px; }
+        .ctx-note-body { white-space: pre-wrap; word-break: break-word; }
+        .ctx-prior-list { margin: 2px 0 0 18px; padding: 0; }
+        .ctx-prior-list li { margin-bottom: 2px; }
+
+        .live-panel-bar {
+            display: flex; justify-content: space-between; align-items: center;
+            gap: 8px; flex-wrap: wrap; margin: 8px 0 6px 0;
+        }
+        .live-panel-title {
+            font-size: 0.98rem; font-weight: 700; color: #1d2939; margin: 0;
+        }
+        .live-panel-actions {
+            display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap;
+        }
+        .live-toolbar-btn {
+            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
+            padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #344054;
+            cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .live-toolbar-btn:hover { background: #f9fafb; border-color: #98a2b3; color: #101828; }
+        .live-toolbar-btn:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; }
+        .live-toolbar-btn.is-following { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
+        .live-toolbar-btn.is-paused { background: #fffaeb; border-color: #fec84b; color: #b54708; }
+        .live-toolbar-btn.copied { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
+
+        .live-scroll-pane {
+            border: 1px solid #d8dee6; border-radius: 10px;
+            padding: 12px 14px; background: #fbfcfd;
+            overflow-y: auto; overflow-x: hidden;
+            overscroll-behavior: contain;
+            word-wrap: break-word; overflow-wrap: anywhere;
+            user-select: text;
+        }
+        .live-scroll-pane:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; }
+        .live-transcript-pane { height: clamp(260px, 44vh, 520px); }
+        .live-feedback-pane { height: clamp(140px, 22vh, 260px); }
+        .live-empty-state { color: #667085; font-size: 0.9rem; line-height: 1.5; }
+
+        .live-turn.interim {
+            border-left: 3px dashed #98a2b3;
+            background: #f2f4f7;
+            padding: 4px 8px;
+            border-radius: 4px;
+        }
+        .live-interim-badge {
+            font-weight: 700; color: #475467 !important;
+        }
+
+        .live-ai-status-banner {
+            display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+            font-size: 0.85rem; color: #344054;
+            padding: 8px 10px; border-radius: 8px;
+            background: #f2f4f7; border: 1px solid #e4e7ec;
+            margin-bottom: 8px;
+        }
+        .live-ai-badge {
+            font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.04em; padding: 1px 7px; border-radius: 999px;
+            background: #dbeafe; color: #1d4ed8;
+        }
+        .live-ai-placeholder { font-size: 0.84rem; color: #667085; line-height: 1.5; }
+        .live-ai-cards { display: flex; flex-direction: column; gap: 8px; }
+        .live-ai-card {
+            border: 1px solid #e4e7ec; border-radius: 8px; padding: 8px 10px;
+            background: #ffffff; font-size: 0.85rem; line-height: 1.45;
+        }
+        .live-ai-card.priority-high { border-left: 3px solid #d92d20; }
+        .ai-card-header { display: flex; gap: 6px; align-items: center; margin-bottom: 3px; }
+        .ai-card-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; color: #667085; }
+        .ai-card-cat { font-weight: 700; font-size: 0.74rem; text-transform: uppercase; color: #175cd3; }
+        .ai-card-snippet { font-style: italic; color: #667085; margin-bottom: 3px; }
+        .ai-card-body { color: #1d2939; }
+        .ai-card-action { color: #0f5743; font-weight: 600; margin-top: 3px; }
+
+        @media (max-width: 760px) {
+            .block-container { padding-left: 0.75rem; padding-right: 0.75rem; padding-top: 3.4rem; }
+            .live-transcript-pane { height: clamp(230px, 40vh, 420px); }
+            .live-feedback-pane { height: clamp(130px, 20vh, 220px); }
+            .live-toolbar-btn { padding: 4px 8px; font-size: 12px; }
+        }
+
         .transcript-pane {
             border: 1px solid #e0e4ea; border-radius: 10px;
             padding: 14px 18px; background: #fbfcfd;
@@ -3186,7 +3498,31 @@ def render_styles():
             .uncertain-word:hover { background: rgba(245, 158, 11, 0.25); }
             .fb-counts { color: #94a3b8; }
             .fb-counts .flagged { color: #f87171; }
+            .workspace-title, .live-panel-title { color: #f8fafc; }
+            .live-context-summary { background: #0f172a; border-color: #1e293b; color: #e2e8f0; }
+            .ctx-label, .ctx-note-heading { color: #cbd5e1; }
+            .ctx-lesson-tag, .ctx-muted { color: #94a3b8; }
+            .ctx-pill { background: #064e3b; color: #34d399; }
+            .ctx-notes-box { border-top-color: #1e293b; color: #cbd5e1; }
+            .live-toolbar-btn { background: #1e293b; border-color: #334155; color: #f8fafc; }
+            .live-toolbar-btn:hover { background: #334155; border-color: #475569; }
+            .live-toolbar-btn.is-following, .live-toolbar-btn.copied { background: #064e3b; border-color: #047857; color: #34d399; }
+            .live-toolbar-btn.is-paused { background: #451a03; border-color: #b45309; color: #fbbf24; }
+            .live-scroll-pane { background: #0f172a; border-color: #1e293b; color: #f1f5f9; }
+            .live-empty-state, .live-ai-placeholder { color: #94a3b8; }
+            .live-turn.interim { background: #1e293b; border-left-color: #64748b; }
+            .live-interim-badge { color: #cbd5e1 !important; }
+            .live-ai-status-banner { background: #1e293b; border-color: #334155; color: #cbd5e1; }
+            .live-ai-badge { background: #1e3a8a; color: #93c5fd; }
+            .live-ai-card { background: #1e293b; border-color: #334155; }
+            .ai-card-ts, .ai-card-snippet { color: #94a3b8; }
+            .ai-card-cat { color: #60a5fa; }
+            .ai-card-body { color: #f1f5f9; }
+            .ai-card-action { color: #34d399; }
         }
+        """
+        + hide_dock_css
+        + """
         </style>
         """,
         unsafe_allow_html=True,
@@ -3477,7 +3813,7 @@ def install_feedback_popup():
 
 def visible_sources():
     """Display filter only. Both mics always record and transcribe."""
-    choice = st.session_state.get("transcript_filter", "Both")
+    choice = st.session_state.get("transcript_filter") or st.session_state.get("saved_transcript_filter", "Both")
     if choice == "Student only":
         return {"student"}
     if choice == "Teacher only":
@@ -3485,10 +3821,50 @@ def visible_sources():
     return {"student", "teacher"}
 
 
+def _render_live_transcript_pane():
+    """Phase 1 Live teaching transcript pane: deterministic consensus, both speakers, full DOM text."""
+    snapshot = collect_raw_transcript_snapshot()
+    turns = snapshot["turns"]
+    interim = snapshot["interim"]
+
+    # Always drain any in-flight legacy futures without generating new model calls.
+    drain_live_feedback()
+    drain_deepseek_utterances()
+
+    identity = get_current_lesson_identity()
+    focus_areas = live_workspace.normalize_focus_areas(
+        st.session_state.get("active_lesson_focus")
+    )
+    objective = live_workspace.normalize_objective(
+        st.session_state.get("active_lesson_objective")
+    )
+    # Read already-cached student context only — never scan vault/audio inside 0.5s ticks.
+    cached_entry = st.session_state.get("lesson_context_cache") or {}
+    student_context = cached_entry.get("data") or {}
+
+    copy_markdown = live_workspace.build_lesson_context_markdown(
+        identity=identity,
+        focus_areas=focus_areas,
+        objective=objective,
+        student_context=student_context,
+        turns=turns,
+    )
+    pane_html = live_workspace.render_live_transcript_html(
+        turns=turns,
+        interim=interim,
+        lesson_key=identity["lesson_key"],
+        copy_markdown=copy_markdown,
+        format_word_fn=_format_word_html,
+    )
+    st.markdown(pane_html, unsafe_allow_html=True)
+    _autosave_if_live(snapshot=snapshot)
+
+
 def _render_transcript_pane():
-    words = collect_lesson_words()
-    turns = group_turns(words)
-    interim = interim_by_source() if st.session_state.lesson_state == "recording" else {}
+    snapshot = collect_raw_transcript_snapshot()
+    words = snapshot["consensus_words"] if snapshot["consensus_words"] else snapshot["raw_dg"]
+    turns = snapshot["turns"]
+    interim = snapshot["interim"]
     # Always drain, even with the switch just turned off, so in-flight jobs land
     # in the cache instead of leaking futures.
     drain_live_feedback()
@@ -3496,13 +3872,13 @@ def _render_transcript_pane():
     # Track the switch before any early return: arming during a silence has to
     # open the window there, or the next thing said falls outside it.
     now_audio = newest_word_end(words)
-    
+
     current_word_count = len(words)
     last_word_count = st.session_state.get("last_word_count", 0)
     if current_word_count != last_word_count:
         st.session_state.last_word_count = current_word_count
         st.session_state.last_word_time = time.time()
-        
+
     real_silence_s = 0.0
     last_word_time = st.session_state.get("last_word_time")
     if last_word_time is not None:
@@ -3513,15 +3889,15 @@ def _render_transcript_pane():
         st.caption("The lesson transcript will appear here. Timestamps and speakers come from the two microphones.")
         return
     shown = visible_sources()
-    visible_turns = [t for t in turns if t["source"] in shown]
+    # Shallow copy turns so legacy DeepSeek utterance overrides never mutate the shared raw snapshot.
+    visible_turns = [dict(t) for t in turns if t["source"] in shown]
 
     # DeepSeek utterance consensus: when toggled on, reconcile turns using DeepSeek
     if deepseek_consensus_is_on():
         try:
-            dg_words = collect_raw_deepgram_words()
-            gl_words = collect_raw_gladia_words()
-            aai_words = collect_raw_assemblyai_words()
-            dispatch_deepseek_utterances(turns, dg_words, gl_words, aai_words, now_audio, real_silence_s)
+            dispatch_deepseek_utterances(
+                turns, snapshot["raw_dg"], snapshot["raw_gl"], snapshot["raw_aai"], now_audio, real_silence_s
+            )
             cached_utts = st.session_state.get("deepseek_utterances") or {}
             for t in visible_turns:
                 utt_id = make_utterance_key(t["source"], t["start"], t["end"], t["text"])
@@ -3561,13 +3937,13 @@ def _render_transcript_pane():
             if source in shown and interim.get(source):
                 blocks.append(_turn_html(source, None, interim[source], interim=True))
         if not blocks:
-            _render_empty_filter_note(turns, visible_turns)
+            _render_empty_filter_note(turns, visible_turns, snapshot=snapshot)
             return
         if copy_bar:
             st.markdown(copy_bar, unsafe_allow_html=True)
         st.markdown(f'<div class="transcript-pane">{"".join(blocks)}</div>',
                     unsafe_allow_html=True)
-        _autosave_if_live()
+        _autosave_if_live(snapshot=snapshot)
         return
 
     # Sentences behind the settle boundary can no longer be re-shaped by a late
@@ -3605,24 +3981,24 @@ def _render_transcript_pane():
             blocks.append(_turn_html(source, None, interim[source], interim=True))
 
     if not blocks:
-        _render_empty_filter_note(turns, visible_turns)
+        _render_empty_filter_note(turns, visible_turns, snapshot=snapshot)
         return
     if copy_bar:
         st.markdown(copy_bar, unsafe_allow_html=True)
     st.markdown(f'<div class="transcript-pane">{"".join(blocks)}</div>',
                 unsafe_allow_html=True)
-    _autosave_if_live()
+    _autosave_if_live(snapshot=snapshot)
 
 
-def _render_empty_filter_note(turns, visible_turns):
+def _render_empty_filter_note(turns, visible_turns, snapshot=None):
     hidden = len(turns) - len(visible_turns)
     st.caption(f"Nothing from this speaker yet ({hidden} turn(s) hidden by the display filter).")
-    _autosave_if_live()
+    _autosave_if_live(snapshot=snapshot)
 
 
-def _autosave_if_live():
+def _autosave_if_live(snapshot=None):
     if st.session_state.lesson_state in ("recording", "paused"):
-        autosave_lesson()
+        autosave_lesson(snapshot=snapshot)
 
 
 def _render_live_counts():
@@ -3642,13 +4018,61 @@ def _render_live_counts():
     st.markdown(f'<div class="fb-counts">{" · ".join(bits)}</div>', unsafe_allow_html=True)
 
 
-if hasattr(st, "fragment"):
-    render_transcript_fragment = st.fragment(run_every=0.5)(_render_transcript_pane)
-    # Slower: this is a glanceable counter, not the transcript.
-    render_live_counts_fragment = st.fragment(run_every=1.0)(_render_live_counts)
-else:
-    render_transcript_fragment = _render_transcript_pane
-    render_live_counts_fragment = _render_live_counts
+def _poll_background_jobs_tick():
+    """Check background jobs on the Streamlit thread and rerun only on completion or stage change."""
+    changed = False
+
+    if st.session_state.get("replicate_future") is not None and st.session_state.replicate_future.done():
+        poll_replicate_job()
+        changed = True
+    if st.session_state.get("synthesis_future") is not None and st.session_state.synthesis_future.done():
+        poll_synthesis_job()
+        changed = True
+    if st.session_state.get("deepgram_batch_future") is not None and st.session_state.deepgram_batch_future.done():
+        poll_deepgram_batch_job()
+        changed = True
+    if st.session_state.get("full_pipeline_future") is not None:
+        if st.session_state.full_pipeline_future.done():
+            poll_full_pipeline_job()
+            st.session_state.full_pipeline_last_status = ""
+            changed = True
+        else:
+            lesson_dir = st.session_state.get("lesson_dir")
+            if lesson_dir:
+                status_path = os.path.join(lesson_dir, "status.txt")
+                if os.path.exists(status_path):
+                    try:
+                        with open(status_path, "r", encoding="utf-8") as f:
+                            current_step = f.read().strip()
+                        if current_step and current_step != st.session_state.get("full_pipeline_last_status"):
+                            st.session_state.full_pipeline_last_status = current_step
+                            changed = True
+                    except Exception:
+                        pass
+
+    retro = st.session_state.get("retrospective_run")
+    retro_active = bool(
+        retro and not retro.get("is_complete") and st.session_state.get("live_feedback_run_id")
+    )
+    if retro_active or st.session_state.get("live_feedback_futures"):
+        before_done = sum(1 for f in (st.session_state.get("live_feedback_futures") or {}).values() if f.done())
+        was_complete = bool(retro and retro.get("is_complete"))
+        drain_live_feedback()
+        if retro_active:
+            dispatch_retrospective_queue()
+        after_retro = st.session_state.get("retrospective_run")
+        now_complete = bool(after_retro and after_retro.get("is_complete"))
+        if (before_done > 0 and retro_active) or (not was_complete and now_complete):
+            changed = True
+
+    if st.session_state.get("deepseek_utterance_futures"):
+        drain_deepseek_utterances()
+
+    if changed:
+        try:
+            st.rerun(scope="app")
+        except TypeError:
+            st.rerun()
 
 
 def render_status_bar():
@@ -3662,10 +4086,11 @@ def render_status_bar():
     parts = [f'<span class="state {state}">{state_labels.get(state, state)}</span>']
     # Named first: a lesson filed under the wrong student is only obvious if
     # the name is visible while it is being recorded.
-    student = st.session_state.get("student_name")
+    identity = get_current_lesson_identity()
+    student = identity.get("student")
     if state == "idle" and student:
         parts.append(f"<span><b>{html.escape(student)}</b> next</span>")
-    elif student and state != "idle" and not st.session_state.get("lesson_loaded"):
+    elif student and state != "idle":
         parts.append(f"<span><b>{html.escape(student)}</b></span>")
     lesson_dir = st.session_state.get("lesson_dir")
     if lesson_dir:
@@ -3692,6 +4117,21 @@ def render_status_bar():
     st.markdown(f'<div class="lesson-status">{"".join(parts)}</div>', unsafe_allow_html=True)
 
 
+if hasattr(st, "fragment"):
+    render_live_transcript_fragment = st.fragment(run_every=0.5)(_render_live_transcript_pane)
+    render_transcript_fragment = st.fragment(run_every=0.5)(_render_transcript_pane)
+    # Slower: glanceable counters and recording status bar.
+    render_live_counts_fragment = st.fragment(run_every=1.0)(_render_live_counts)
+    render_status_bar_fragment = st.fragment(run_every=1.0)(render_status_bar)
+    render_background_job_watcher_fragment = st.fragment(run_every=1.0)(_poll_background_jobs_tick)
+else:
+    render_live_transcript_fragment = _render_live_transcript_pane
+    render_transcript_fragment = _render_transcript_pane
+    render_live_counts_fragment = _render_live_counts
+    render_status_bar_fragment = render_status_bar
+    render_background_job_watcher_fragment = _poll_background_jobs_tick
+
+
 # ---------------------------------------------------------------------------
 # Loading a past lesson
 #
@@ -3716,6 +4156,10 @@ def load_lesson_into_session(lesson_dir):
     st.session_state.lesson_state = "ended"
     st.session_state.lesson_loaded = True
     st.session_state.lesson_words = words
+    st.session_state.lesson_context_bound_key = None
+    st.session_state.inspection_snapshot_cache = None
+    st.session_state.inspection_page = 1
+    st.session_state.cached_lessons_list = None
     st.session_state.source_offsets = {}
     st.session_state.lesson_started_at = None
     st.session_state.lesson_active_seconds = (
@@ -3852,7 +4296,7 @@ def start_deepgram_batch(lesson_dir, tracks):
     )
 
 
-def render_load_lesson():
+def render_load_lesson(hidden=False):
     """Pick a past lesson, or bring one in, and open it in the app."""
     st.caption(
         "Opens a lesson saved under audio/ — its transcript on screen, its audio "
@@ -3863,7 +4307,11 @@ def render_load_lesson():
     if live:
         st.info("A lesson is in progress. End it before loading another.")
 
-    lessons = lesson_library.list_lessons(AUDIO_DIR)
+    if hidden and st.session_state.get("cached_lessons_list") is not None:
+        lessons = st.session_state.cached_lessons_list
+    else:
+        lessons = lesson_library.list_lessons(AUDIO_DIR)
+        st.session_state.cached_lessons_list = lessons
     if not lessons:
         st.caption("No lessons in audio/ yet.")
     else:
@@ -4387,49 +4835,79 @@ def poll_full_pipeline_job():
     st.session_state.full_pipeline_note = "Full pipeline complete."
 
 
+def _build_cached_inspection_snapshot(words, turns):
+    prompt = (
+        st.session_state.get("live_feedback_prompt")
+        or st.session_state.get("saved_live_feedback_prompt")
+        or DEFAULT_LIVE_FEEDBACK_PROMPT
+    ).strip() or DEFAULT_LIVE_FEEDBACK_PROMPT
+    cached_fb = st.session_state.get("live_feedback") or {}
+    last_word = words[-1] if words else {}
+    cache_key = (
+        st.session_state.get("lesson_dir"),
+        len(words),
+        last_word.get("end") if isinstance(last_word, dict) else None,
+        last_word.get("word") if isinstance(last_word, dict) else None,
+        len(cached_fb),
+        hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:12],
+    )
+    cached = st.session_state.get("inspection_snapshot_cache")
+    if cached and cached.get("key") == cache_key:
+        return cached["snapshot"]
+
+    snapshot = create_retrospective_snapshot(
+        words=words,
+        turns=turns,
+        system_prompt=prompt,
+        model=DEEPSEEK_LIVE_MODEL,
+        max_calls=None,
+        source=LIVE_FEEDBACK_SOURCE,
+        min_words=LIVE_MIN_WORDS,
+        low_confidence_threshold=LIVE_LOW_CONFIDENCE,
+        source_labels=SOURCE_LABELS,
+    )
+    if cached_fb:
+        for item in snapshot["items"]:
+            sid = item["sentence_id"]
+            if sid in cached_fb:
+                fb = cached_fb[sid]
+                status = fb.get("status")
+                if status == "ok":
+                    item["status"] = fb.get("verdict", "ok")
+                    item["result"] = fb
+                elif status == "skipped":
+                    item["status"] = "skipped"
+                    item["result"] = fb
+                elif status == "error":
+                    item["status"] = "error"
+                    item["result"] = fb
+                    item["error"] = fb.get("error")
+                elif status == "retry":
+                    item["status"] = "retry"
+                    item["result"] = fb
+        snapshot["feedback"] = dict(cached_fb)
+    st.session_state.inspection_snapshot_cache = {"key": cache_key, "snapshot": snapshot}
+    return snapshot
+
+
 # ---------------------------------------------------------------------------
-def render_deepseek_inspection_window():
+def render_deepseek_inspection_window(raw_snapshot=None):
     with st.expander("DeepSeek sentence-by-sentence feedback & inspection", expanded=False):
-        words = collect_lesson_words()
+        if raw_snapshot is not None:
+            words = raw_snapshot["consensus_words"] if raw_snapshot["consensus_words"] else raw_snapshot["raw_dg"]
+            turns = raw_snapshot["turns"]
+        else:
+            words = collect_lesson_words()
+            turns = None
         if not words and st.session_state.get("lesson_dir"):
             words = resolve_lesson_words(st.session_state.lesson_dir)
+            turns = None
 
         snapshot = st.session_state.get("retrospective_run")
         if not snapshot and words:
-            turns = group_turns(words)
-            prompt = (st.session_state.get("live_feedback_prompt") or "").strip() or DEFAULT_LIVE_FEEDBACK_PROMPT
-            snapshot = create_retrospective_snapshot(
-                words=words,
-                turns=turns,
-                system_prompt=prompt,
-                model=DEEPSEEK_LIVE_MODEL,
-                max_calls=None,
-                source=LIVE_FEEDBACK_SOURCE,
-                min_words=LIVE_MIN_WORDS,
-                low_confidence_threshold=LIVE_LOW_CONFIDENCE,
-                source_labels=SOURCE_LABELS,
-            )
-            cached_fb = st.session_state.get("live_feedback") or {}
-            if cached_fb:
-                for item in snapshot["items"]:
-                    sid = item["sentence_id"]
-                    if sid in cached_fb:
-                        fb = cached_fb[sid]
-                        status = fb.get("status")
-                        if status == "ok":
-                            item["status"] = fb.get("verdict", "ok")
-                            item["result"] = fb
-                        elif status == "skipped":
-                            item["status"] = "skipped"
-                            item["result"] = fb
-                        elif status == "error":
-                            item["status"] = "error"
-                            item["result"] = fb
-                            item["error"] = fb.get("error")
-                        elif status == "retry":
-                            item["status"] = "retry"
-                            item["result"] = fb
-                snapshot["feedback"] = dict(cached_fb)
+            if turns is None:
+                turns = group_turns(words)
+            snapshot = _build_cached_inspection_snapshot(words, turns)
 
         if not snapshot or not snapshot.get("items"):
             st.caption("No student sentences available in the current lesson.")
@@ -4478,11 +4956,12 @@ def render_deepseek_inspection_window():
 
         st.markdown("---")
         st.markdown("#### Export for Advisor Agent")
+        md_export = format_inspection_markdown(snapshot)
         exp_col1, exp_col2 = st.columns([1, 1])
         with exp_col1:
             st.download_button(
                 "📥 Download Markdown Log",
-                data=format_inspection_markdown(snapshot),
+                data=md_export,
                 file_name=f"deepseek_sentences_{snapshot.get('run_id', 'export')}.md",
                 mime="text/markdown",
                 key="dl_inspection_md",
@@ -4499,7 +4978,7 @@ def render_deepseek_inspection_window():
         with st.expander("📋 Copyable Markdown log for prompting review", expanded=False):
             st.text_area(
                 "Markdown Log",
-                value=format_inspection_markdown(snapshot),
+                value=md_export,
                 height=220,
                 key="txt_inspection_md",
             )
@@ -4507,12 +4986,18 @@ def render_deepseek_inspection_window():
         st.markdown("---")
         st.markdown("#### Sentence Breakdown")
 
+        insp_options = ["All", "Issues only", "Clean only", "Skipped only", "Errors only"]
+        saved_insp = st.session_state.get("saved_inspection_filter", "All")
         filter_choice = st.radio(
             "Filter sentences",
-            ["All", "Issues only", "Clean only", "Skipped only", "Errors only"],
+            insp_options,
+            index=insp_options.index(saved_insp) if saved_insp in insp_options else 0,
             horizontal=True,
             key="inspection_filter",
         )
+        if filter_choice != st.session_state.get("saved_inspection_filter"):
+            st.session_state.saved_inspection_filter = filter_choice
+            st.session_state.inspection_page = 1
 
         filtered_items = []
         for it in items:
@@ -4529,8 +5014,42 @@ def render_deepseek_inspection_window():
 
         if not filtered_items:
             st.caption(f"No sentences match the filter '{filter_choice}'.")
+            return
 
-        for it in filtered_items:
+        if "inspection_page_size_widget" not in st.session_state:
+            st.session_state.inspection_page_size_widget = st.session_state.get(
+                "inspection_page_size", live_workspace.DEFAULT_INSPECTOR_PAGE_SIZE
+            )
+        page_size = st.selectbox(
+            "Rows per page",
+            list(live_workspace.INSPECTOR_PAGE_SIZE_OPTIONS),
+            key="inspection_page_size_widget",
+        )
+        st.session_state.inspection_page_size = page_size
+
+        page_items, current_page, total_pages, start_row, end_row = live_workspace.paginate_items(
+            filtered_items,
+            page=st.session_state.get("inspection_page", 1),
+            page_size=page_size,
+        )
+        st.session_state.inspection_page = current_page
+
+        nav_prev, nav_info, nav_next = st.columns([1, 3, 1])
+        with nav_prev:
+            if st.button("← Previous", disabled=current_page <= 1, key="btn_insp_prev"):
+                st.session_state.inspection_page = max(1, current_page - 1)
+                st.rerun()
+        with nav_info:
+            st.caption(
+                f"Showing {start_row}–{end_row} of {len(filtered_items)} matching sentences "
+                f"(Page {current_page} of {total_pages}; exports above include all {total} sentences)."
+            )
+        with nav_next:
+            if st.button("Next →", disabled=current_page >= total_pages, key="btn_insp_next"):
+                st.session_state.inspection_page = min(total_pages, current_page + 1)
+                st.rerun()
+
+        for it in page_items:
             idx = it.get("index")
             start = it.get("start", 0.0)
             mins = int(start // 60)
@@ -4593,67 +5112,141 @@ def render_deepseek_inspection_window():
                 st.markdown("<div style='margin-bottom:8px; border-bottom:1px solid #ececec;'></div>", unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------------------
-# Page
-# ---------------------------------------------------------------------------
-def render_app():
-    render_styles()
-    init_session_state()
-    poll_replicate_job()
-    poll_synthesis_job()
-    poll_deepgram_batch_job()
-    poll_full_pipeline_job()
+def render_live_teaching_workspace():
+    """Phase 1 default workspace: Lesson context + independent Transcript and AI feedback panels."""
+    identity = get_current_lesson_identity()
+    sync_lesson_context_for_identity(identity)
+    student_context = get_cached_student_context(identity)
 
-    st.title("Lesson Transcriber")
-    
-    # Check if Obsidian Vault is accessible
-    obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
-    try:
-        if os.path.exists(obsidian_dir):
-            os.listdir(obsidian_dir)
-    except PermissionError:
-        st.error(
-            "⚠️ **macOS Permission Denied:** The app cannot access your Obsidian Vault at "
-            f"`{obsidian_dir}`.\n\n"
-            "This will prevent student names from loading and transcripts from syncing. "
-            "Please grant the terminal you are using to run this app (e.g. Terminal, iTerm, or VSCode) "
-            "access to the Documents folder in macOS **System Settings > Privacy & Security > Files and Folders**, "
-            "then restart the app."
-        )
-    render_status_bar()
-
-    with st.expander(
-        "Load a past lesson",
-        expanded=st.session_state.lesson_state != "recording",
-    ):
-        render_load_lesson()
-
-    render_student_picker()
-
-    recorder_value = audio_recorder_component(
-        key="audio_recorder",
-        disable_start=not bool(st.session_state.get("student_name")),
-        student_name=st.session_state.get("student_name") or "",
+    focus_key, obj_key = _lesson_context_widget_keys(identity)
+    current_focus = live_workspace.normalize_focus_areas(
+        st.session_state.get("active_lesson_focus")
     )
-    recorder_payload = parse_recorder_value(recorder_value)
-    if recorder_payload:
-        handle_recorder_event(recorder_payload)
+    current_objective = live_workspace.normalize_objective(
+        st.session_state.get("active_lesson_objective")
+    )
+
+    with st.expander("Lesson context", expanded=True):
+        ctx_col1, ctx_col2 = st.columns([2, 3])
+        with ctx_col1:
+            chosen_focus = st.multiselect(
+                "Focus areas",
+                list(live_workspace.FOCUS_AREA_OPTIONS),
+                default=current_focus,
+                key=focus_key,
+                on_change=on_lesson_context_changed,
+                kwargs={"focus_key": focus_key, "obj_key": obj_key},
+                help="Select one or more focus areas for this lesson.",
+            )
+            st.session_state.active_lesson_focus = live_workspace.normalize_focus_areas(chosen_focus)
+        with ctx_col2:
+            obj_col, refresh_col = st.columns([3.3, 1.3])
+            with obj_col:
+                edited_objective = st.text_input(
+                    "Lesson objective",
+                    value=current_objective,
+                    key=obj_key,
+                    max_chars=live_workspace.MAX_OBJECTIVE_CHARS,
+                    placeholder="e.g. Practice IELTS Part 2 fluency and past-tense accuracy",
+                    on_change=on_lesson_context_changed,
+                    kwargs={"focus_key": focus_key, "obj_key": obj_key},
+                    help="Editable before recording, during recording, and while paused.",
+                )
+                st.session_state.active_lesson_objective = live_workspace.normalize_objective(edited_objective)
+            with refresh_col:
+                st.markdown("<div style='height:1.8rem'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "Refresh",
+                    key="btn_refresh_lesson_context",
+                    help="Reload student notes and prior findings",
+                    use_container_width=True,
+                ):
+                    st.session_state.lesson_context_refresh_nonce = (
+                        st.session_state.get("lesson_context_refresh_nonce", 0) + 1
+                    )
+                    st.rerun()
+
+        focus_areas = live_workspace.normalize_focus_areas(
+            st.session_state.get("active_lesson_focus")
+        )
+        objective = live_workspace.normalize_objective(
+            st.session_state.get("active_lesson_objective")
+        )
+        st.markdown(
+            live_workspace.render_live_context_summary_html(
+                identity=identity,
+                focus_areas=focus_areas,
+                objective=objective,
+                student_context=student_context,
+            ),
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(
+        '<div class="live-panel-bar">'
+        '<div class="live-panel-title">Live transcript</div>'
+        '<div class="live-panel-actions">'
+        '<button type="button" id="follow-live-toggle-btn" class="live-toolbar-btn is-following" '
+        'aria-pressed="true" title="Toggle auto-scrolling with live speech">Follow live: On</button>'
+        '<button type="button" id="copy-lesson-context-btn" class="live-toolbar-btn" '
+        'title="Copy objective, focus, student context, and complete settled transcript as Markdown">'
+        'Copy lesson context</button>'
+        '</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    render_live_transcript_fragment()
+
+    st.markdown(
+        '<div class="live-panel-bar">'
+        '<div class="live-panel-title">Live AI feedback</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        live_workspace.render_live_ai_feedback_html(
+            items=st.session_state.get("live_ai_feedback_items")
+        ),
+        unsafe_allow_html=True,
+    )
+
+
+def _sync_transcript_filter():
+    val = st.session_state.get("transcript_filter")
+    if val in ("Both", "Student only", "Teacher only"):
+        st.session_state.saved_transcript_filter = val
+
+
+def render_full_tools_workspace():
+    """Preserves all existing transcript filters, legacy DeepSeek workflows, and post-lesson tools."""
+    # Restore prompt text area if pruned while on Live teaching.
+    if "live_feedback_prompt" not in st.session_state:
+        st.session_state.live_feedback_prompt = (
+            st.session_state.get("saved_live_feedback_prompt") or load_persisted_live_feedback_prompt()
+        )
 
     st.markdown("### Transcript")
     filter_col, consensus_col, live_col, note_col = st.columns([2, 2, 2, 2])
     with filter_col:
-        st.radio(
+        filter_options = ["Both", "Student only", "Teacher only"]
+        saved_filter = st.session_state.get("saved_transcript_filter", "Both")
+        chosen_filter = st.radio(
             "Show on screen",
-            ["Both", "Student only", "Teacher only"],
+            filter_options,
+            index=filter_options.index(saved_filter) if saved_filter in filter_options else 0,
             key="transcript_filter",
             horizontal=True,
+            on_change=_sync_transcript_filter,
         )
+        st.session_state.saved_transcript_filter = chosen_filter
     with consensus_col:
         _has_deepseek = bool(deepseek_api_key())
         st.toggle(
             "DeepSeek utterance consensus",
+            value=bool(st.session_state.get("deepseek_consensus_switch", False)),
             key="deepseek_consensus_on",
             disabled=not _has_deepseek,
+            on_change=mirror_deepseek_consensus_switch,
             help=(
                 "Uses DeepSeek to reconcile candidate words and probabilities from Deepgram, "
                 "Gladia, and AssemblyAI into the most likely verbatim utterances. "
@@ -4667,8 +5260,10 @@ def render_app():
         _has_deepseek = bool(deepseek_api_key())
         st.toggle(
             "Live language feedback",
+            value=bool(st.session_state.get("live_feedback_switch", False)),
             key="live_feedback_on",
             disabled=not _has_deepseek,
+            on_change=mirror_live_feedback_switch,
             help=(
                 "Sends each student sentence spoken while this is on to DeepSeek. "
                 "Underline shows the state: grey while checking, green if clean, red "
@@ -4695,6 +5290,7 @@ def render_app():
         diag = {
             "lesson_state": st.session_state.lesson_state,
             "lesson_dir": st.session_state.get("lesson_dir"),
+            "workspace_view": st.session_state.get("workspace_view"),
             "deepgram_key_present": bool(os.environ.get("DEEPGRAM_API_KEY")),
             "gladia_key_present": bool(os.environ.get("GLADIA_API_KEY")),
             "assemblyai_key_present": bool(os.environ.get("ASSEMBLYAI_API_KEY")),
@@ -4764,13 +5360,14 @@ def render_app():
             '"quoted_span": ..., "replacement": ...} — saved to '
             f"{LIVE_FEEDBACK_PROMPT_PATH} and reused next time."
         )
-        st.text_area(
+        edited_prompt = st.text_area(
             "Prompt",
             key="live_feedback_prompt",
             height=320,
             on_change=persist_live_feedback_prompt,
             label_visibility="collapsed",
         )
+        st.session_state.saved_live_feedback_prompt = edited_prompt
         prompt_col, rerun_col, model_col = st.columns([1.4, 1, 1.6])
         with prompt_col:
             if is_legacy:
@@ -4807,28 +5404,105 @@ def render_app():
         with model_col:
             st.caption(f"Model: `{DEEPSEEK_LIVE_MODEL}` (set DEEPSEEK_LIVE_MODEL to change)")
 
-    render_deepseek_inspection_window()
+    render_deepseek_inspection_window(raw_snapshot=collect_raw_transcript_snapshot())
 
-    # Keep polling while a background job is running so completion is detected
-    # without user interaction. st.rerun() preserves session_state.
-    if (
-        st.session_state.replicate_future is not None
-        or st.session_state.synthesis_future is not None
-        or st.session_state.deepgram_batch_future is not None
-        or st.session_state.full_pipeline_future is not None
-        or bool(st.session_state.live_feedback_futures)
-        or bool(st.session_state.get("deepseek_utterance_futures"))
-        or (
-            st.session_state.get("retrospective_run")
-            and not st.session_state.retrospective_run.get("is_complete")
-            and bool(st.session_state.get("live_feedback_run_id"))
+
+# ---------------------------------------------------------------------------
+# Page
+# ---------------------------------------------------------------------------
+def render_app():
+    init_session_state()
+    poll_replicate_job()
+    poll_synthesis_job()
+    poll_deepgram_batch_job()
+    poll_full_pipeline_job()
+
+    # Keep workspace_view synced from the shared header radio without shifting tree order.
+    selected_view = st.session_state.get("workspace_view_choice", live_workspace.DEFAULT_WORKSPACE_VIEW)
+    if selected_view not in live_workspace.WORKSPACE_VIEWS:
+        selected_view = live_workspace.DEFAULT_WORKSPACE_VIEW
+    st.session_state.workspace_view = selected_view
+    if selected_view == "Full tools":
+        st.session_state.full_tools_visited = True
+
+    render_styles(hide_load_dock=(selected_view != "Full tools"))
+
+    # Fixed Slot 1: Shared header (title, view switcher, student picker)
+    with st.container(key="shared_header"):
+        title_col, nav_col = st.columns([1.4, 1.6])
+        with title_col:
+            st.markdown('<div class="workspace-title">Lesson Transcriber</div>', unsafe_allow_html=True)
+        with nav_col:
+            st.radio(
+                "Workspace",
+                list(live_workspace.WORKSPACE_VIEWS),
+                key="workspace_view_choice",
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+        render_student_picker()
+
+    # Fixed Slot 2: Single stable recorder outside view branches and timed fragments
+    with st.container(key="recorder_host"):
+        recorder_value = audio_recorder_component(
+            key="audio_recorder",
+            disable_start=not bool(st.session_state.get("student_name")),
+            student_name=st.session_state.get("student_name") or "",
+            ingestion_url=f"http://{live_runtime.INGESTION_HOST}:{live_runtime.INGESTION_PORT}",
         )
-    ):
-        time.sleep(1)
-        st.rerun()
+        recorder_payload = parse_recorder_value(recorder_value)
+        if recorder_payload:
+            handle_recorder_event(recorder_payload)
+
+    # Fixed Slot 3: Periodic recording status bar + vault permission notice (below recorder)
+    with st.container(key="status_host"):
+        render_status_bar_fragment()
+        obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
+        try:
+            if os.path.exists(obsidian_dir):
+                os.listdir(obsidian_dir)
+        except PermissionError:
+            st.error(
+                "⚠️ **macOS Permission Denied:** The app cannot access your Obsidian Vault at "
+                f"`{obsidian_dir}`.\n\n"
+                "This will prevent student names from loading and transcripts from syncing. "
+                "Please grant the terminal you are using to run this app (e.g. Terminal, iTerm, or VSCode) "
+                "access to the Documents folder in macOS **System Settings > Privacy & Security > Files and Folders**, "
+                "then restart the app."
+            )
+
+    # Refresh view decision after radio widget updated
+    active_view = st.session_state.get("workspace_view_choice", live_workspace.DEFAULT_WORKSPACE_VIEW)
+    if active_view not in live_workspace.WORKSPACE_VIEWS:
+        active_view = live_workspace.DEFAULT_WORKSPACE_VIEW
+    st.session_state.workspace_view = active_view
+    if active_view == "Full tools":
+        st.session_state.full_tools_visited = True
+
+    # Fixed Slot 4: Keyed load/upload dock stays mounted after first Full tools visit so
+    # uploaded files, speaker checkboxes, and folder-name drafts survive view round trips.
+    with st.container(key="full_tools_load_dock"):
+        if st.session_state.get("full_tools_visited"):
+            with st.expander(
+                "Load a past lesson",
+                expanded=st.session_state.lesson_state != "recording",
+            ):
+                render_load_lesson(hidden=(active_view != "Full tools"))
+
+    # Fixed Slot 5: Active view branch
+    with st.container(key="workspace_main"):
+        if active_view == "Live teaching":
+            render_live_teaching_workspace()
+        else:
+            render_full_tools_workspace()
+
+    # Fixed Slot 6: Lightweight timed watcher for background jobs (replaces blocking sleep+rerun)
+    render_background_job_watcher_fragment()
 
 
 def _should_render_page():
+    if os.environ.get("ESL_SKIP_AUTO_RENDER") == "1":
+        return False
     if __name__ == "__main__":
         return True
     try:

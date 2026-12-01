@@ -3,13 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <style>
+      * {
+        box-sizing: border-box;
+      }
       body {
         margin: 0;
         color: #202735;
         font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        overflow-x: hidden;
       }
       #recorder {
-        padding: 4px 0 8px;
+        padding: 2px 0 6px;
+        width: 100%;
       }
       #controls {
         display: flex;
@@ -18,12 +23,13 @@
         flex-wrap: wrap;
       }
       #start, #pause, #stop {
-        min-width: 140px;
-        min-height: 40px;
+        min-width: 120px;
+        min-height: 36px;
+        padding: 0 12px;
         border: 0;
         border-radius: 6px;
         cursor: pointer;
-        font-size: 14px;
+        font-size: 13.5px;
         font-weight: 700;
       }
       #start {
@@ -122,6 +128,25 @@
         color: #b00020;
         margin-top: 6px;
       }
+      #error:empty {
+        margin-top: 0;
+      }
+      @media (max-width: 720px) {
+        #start, #pause, #stop {
+          min-width: 104px;
+          min-height: 34px;
+          padding: 0 10px;
+          font-size: 13px;
+        }
+        #deviceRow {
+          grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+          gap: 6px;
+          margin-top: 6px;
+        }
+        .waveform-block canvas {
+          width: min(100%, 220px);
+        }
+      }
     </style>
   </head>
   <body>
@@ -182,7 +207,7 @@
           },
           setFrameHeight(height) {
             post("streamlit:setFrameHeight", {
-              height: height || document.documentElement.scrollHeight || 220,
+              height: height || (recorderEl ? Math.ceil(recorderEl.getBoundingClientRect().height) + 4 : 160),
             });
           },
           setComponentValue(value) {
@@ -226,7 +251,7 @@
       let lastResumeMs = null;
       // 0.5 s keeps chunks responsive
       const LIVE_CHUNK_INTERVAL_SECONDS = 0.5;
-      const INGESTION_SERVER_URL = "http://127.0.0.1:8765";
+      let INGESTION_SERVER_URL = "http://127.0.0.1:8765";
       // MediaRecorder timeslice: hand back compressed chunks regularly so a
       // whole lesson never sits in one giant buffer.
       const MEDIA_RECORDER_TIMESLICE_MS = 5000;
@@ -289,6 +314,9 @@
           if (args && typeof args.student_name === "string") {
             pythonStudentName = args.student_name;
           }
+          if (args && typeof args.ingestion_url === "string" && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(args.ingestion_url)) {
+            INGESTION_SERVER_URL = args.ingestion_url;
+          }
         }
       });
 
@@ -305,6 +333,7 @@
         pauseBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
         stopBtn.disabled = lessonState !== "recording" && lessonState !== "paused";
         pauseBtn.textContent = lessonState === "paused" ? "Resume" : "Pause";
+        requestAnimationFrame(updateFrameHeight);
       }
 
       function emitEvent(eventName, extra = {}) {
@@ -467,6 +496,7 @@
           warningEl.style.display = "none";
           warningEl.textContent = "";
         }
+        requestAnimationFrame(updateFrameHeight);
       }
 
       function setMicOptions(source, devices) {
@@ -1276,8 +1306,25 @@
         }
       });
       navigator.mediaDevices?.addEventListener?.("devicechange", refreshMicrophones);
-      function updateFrameHeight() {
-        streamlitBridge.setFrameHeight(document.documentElement.scrollHeight);
+      function measureRecorderHeight() {
+        if (!recorderEl) {
+          return 160;
+        }
+        // Measure the recorder container itself rather than documentElement.scrollHeight
+        // so the iframe shrinks cleanly when waveforms or warnings disappear.
+        const rectHeight = recorderEl.getBoundingClientRect().height || 0;
+        const offsetHeight = recorderEl.offsetHeight || 0;
+        return Math.max(48, Math.ceil(Math.max(rectHeight, offsetHeight)) + 4);
+      }
+
+      let lastReportedFrameHeight = 0;
+      function updateFrameHeight(force = false) {
+        const nextHeight = measureRecorderHeight();
+        if (!force && nextHeight === lastReportedFrameHeight) {
+          return;
+        }
+        lastReportedFrameHeight = nextHeight;
+        streamlitBridge.setFrameHeight(nextHeight);
       }
 
       // Floating feedback popup installer on parent document (runs with same-origin privileges)
@@ -1527,72 +1574,274 @@
             observer.observe(doc.body, { childList: true, subtree: true });
           }
 
-          doc.addEventListener("click", (e) => {
-            const btn = e.target && e.target.closest ? e.target.closest("#copy-transcript-btn, .copy-transcript-btn") : null;
-            if (!btn) return;
-            let text = btn.getAttribute("data-transcript") || "";
-            const b64 = btn.getAttribute("data-b64") || "";
-            if (!text && b64) {
-              try {
-                text = decodeURIComponent(escape(atob(b64)));
-              } catch (err) {
-                text = atob(b64);
+          if (!win.__copyButtonInstalled) {
+            win.__copyButtonInstalled = true;
+            doc.addEventListener("click", (e) => {
+              const btn = e.target && e.target.closest
+                ? e.target.closest("#copy-transcript-btn, .copy-transcript-btn, #copy-lesson-context-btn")
+                : null;
+              if (!btn) return;
+              let text = btn.getAttribute("data-transcript") || "";
+              let b64 = "";
+              if (btn.id === "copy-lesson-context-btn") {
+                const livePane = doc.getElementById("live-transcript-pane");
+                if (livePane) {
+                  b64 = livePane.getAttribute("data-copy-b64") || "";
+                }
               }
-            }
-            if (!text) return;
-
-            function onCopySuccess() {
-              const prevHtml = btn.innerHTML;
-              btn.innerHTML = "✓ Copied!";
-              btn.classList.add("copied");
-              setTimeout(() => {
-                btn.innerHTML = prevHtml;
-                btn.classList.remove("copied");
-              }, 2000);
-            }
-
-            function fallbackCopy(txt) {
-              try {
-                const textarea = doc.createElement("textarea");
-                textarea.value = txt;
-                textarea.style.position = "fixed";
-                textarea.style.top = "-9999px";
-                doc.body.appendChild(textarea);
-                textarea.select();
-                doc.execCommand("copy");
-                doc.body.removeChild(textarea);
-                onCopySuccess();
-              } catch (err) {
-                console.warn("Fallback clipboard copy failed:", err);
+              if (!b64) {
+                b64 = btn.getAttribute("data-b64") || "";
               }
-            }
+              if (!text && b64) {
+                try {
+                  const binary = atob(b64);
+                  const bytes = new Uint8Array(binary.length);
+                  for (let i = 0; i < binary.length; i += 1) {
+                    bytes[i] = binary.charCodeAt(i);
+                  }
+                  text = new TextDecoder("utf-8").decode(bytes);
+                } catch (err) {
+                  try {
+                    text = decodeURIComponent(escape(atob(b64)));
+                  } catch (err2) {
+                    text = atob(b64);
+                  }
+                }
+              }
+              if (!text) return;
 
-            const nav = win.navigator || navigator;
-            if (nav.clipboard && nav.clipboard.writeText) {
-              nav.clipboard.writeText(text).then(onCopySuccess).catch((err) => {
-                console.warn("Clipboard copy failed:", err);
+              function onCopySuccess() {
+                if (!btn.dataset.origLabel) {
+                  btn.dataset.origLabel = btn.innerHTML;
+                }
+                btn.innerHTML = "✓ Copied!";
+                btn.classList.add("copied");
+                if (btn.__copyResetTimer) {
+                  clearTimeout(btn.__copyResetTimer);
+                }
+                btn.__copyResetTimer = setTimeout(() => {
+                  btn.innerHTML = btn.dataset.origLabel || btn.innerHTML;
+                  btn.classList.remove("copied");
+                }, 2000);
+              }
+
+              function fallbackCopy(txt) {
+                try {
+                  const textarea = doc.createElement("textarea");
+                  textarea.value = txt;
+                  textarea.style.position = "fixed";
+                  textarea.style.top = "-9999px";
+                  doc.body.appendChild(textarea);
+                  textarea.select();
+                  doc.execCommand("copy");
+                  doc.body.removeChild(textarea);
+                  onCopySuccess();
+                } catch (err) {
+                  console.warn("Fallback clipboard copy failed:", err);
+                }
+              }
+
+              const nav = win.navigator || navigator;
+              if (nav.clipboard && nav.clipboard.writeText) {
+                nav.clipboard.writeText(text).then(onCopySuccess).catch((err) => {
+                  console.warn("Clipboard copy failed:", err);
+                  fallbackCopy(text);
+                });
+              } else {
                 fallbackCopy(text);
-              });
-            } else {
-              fallbackCopy(text);
-            }
-          });
+              }
+            });
+          }
         } catch (e) {
           console.warn("Could not install parent feedback popup:", e);
         }
       }
 
+      // Live workspace scroll-follow and independent panel preservation on parent document
+      function setupParentWorkspaceHelpers() {
+        try {
+          const win = window.parent;
+          if (!win || !win.document) return;
+          const doc = win.document;
+
+          const state = win.__liveWorkspaceState || {
+            followLive: true,
+            savedScrollTop: 0,
+            lastAppliedScrollTop: -1,
+            feedbackScrollTop: 0,
+            lessonKey: "",
+            lastPaneEl: null,
+            lastPaneSig: "",
+            lastFbEl: null,
+          };
+          win.__liveWorkspaceState = state;
+
+          function syncFollowButton() {
+            const btn = doc.getElementById("follow-live-toggle-btn");
+            if (!btn) return;
+            const nextPressed = state.followLive ? "true" : "false";
+            const nextLabel = state.followLive ? "Follow live: On" : "Resume following";
+            if (btn.getAttribute("aria-pressed") !== nextPressed) {
+              btn.setAttribute("aria-pressed", nextPressed);
+            }
+            if (btn.classList.contains("is-following") !== state.followLive) {
+              btn.classList.toggle("is-following", state.followLive);
+            }
+            if (btn.classList.contains("is-paused") !== !state.followLive) {
+              btn.classList.toggle("is-paused", !state.followLive);
+            }
+            if (btn.textContent !== nextLabel) {
+              btn.textContent = nextLabel;
+            }
+          }
+
+          function applyScrollState(force = false) {
+            const pane = doc.getElementById("live-transcript-pane");
+            if (pane) {
+              const key = pane.getAttribute("data-lesson-key") || "";
+              const turnCount = pane.getAttribute("data-turn-count") || "";
+              const sig = `${key}|${turnCount}|${pane.scrollHeight}`;
+              const paneChanged = force || pane !== state.lastPaneEl || sig !== state.lastPaneSig;
+
+              if (key && state.lessonKey && key !== state.lessonKey) {
+                state.followLive = true;
+                state.savedScrollTop = 0;
+                state.lastAppliedScrollTop = -1;
+              }
+              if (key) {
+                state.lessonKey = key;
+              }
+
+              if (paneChanged) {
+                state.lastPaneEl = pane;
+                state.lastPaneSig = sig;
+                const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+                if (state.followLive) {
+                  state.lastAppliedScrollTop = maxScroll;
+                  pane.scrollTop = maxScroll;
+                  state.savedScrollTop = pane.scrollTop;
+                  state.lastAppliedScrollTop = pane.scrollTop;
+                } else {
+                  const target = Math.min(state.savedScrollTop, maxScroll);
+                  state.lastAppliedScrollTop = target;
+                  pane.scrollTop = target;
+                  state.lastAppliedScrollTop = pane.scrollTop;
+                }
+              }
+            } else {
+              state.lastPaneEl = null;
+              state.lastPaneSig = "";
+            }
+
+            const fbPane = doc.getElementById("live-feedback-pane");
+            if (fbPane) {
+              if (fbPane !== state.lastFbEl) {
+                state.lastFbEl = fbPane;
+                if (state.feedbackScrollTop > 0) {
+                  const fbMax = Math.max(0, fbPane.scrollHeight - fbPane.clientHeight);
+                  fbPane.scrollTop = Math.min(state.feedbackScrollTop, fbMax);
+                }
+              }
+            } else {
+              state.lastFbEl = null;
+            }
+            syncFollowButton();
+          }
+
+          if (!win.__liveWorkspaceInstalled) {
+            win.__liveWorkspaceInstalled = true;
+
+            doc.addEventListener("scroll", (e) => {
+              const target = e.target;
+              if (!target || !target.id) return;
+              if (target.id === "live-transcript-pane") {
+                const currentTop = target.scrollTop;
+                // Ignore the scroll event fired by our own programmatic scrollTop assignment.
+                if (state.lastAppliedScrollTop >= 0 && Math.abs(currentTop - state.lastAppliedScrollTop) <= 2) {
+                  return;
+                }
+                const maxScroll = Math.max(0, target.scrollHeight - target.clientHeight);
+                const distFromBottom = maxScroll - currentTop;
+                state.savedScrollTop = currentTop;
+                if (state.followLive && maxScroll > 24 && distFromBottom > 24) {
+                  state.followLive = false;
+                  syncFollowButton();
+                }
+                state.lastAppliedScrollTop = -1;
+              } else if (target.id === "live-feedback-pane") {
+                state.feedbackScrollTop = target.scrollTop;
+              }
+            }, true);
+
+            doc.addEventListener("click", (e) => {
+              const btn = e.target && e.target.closest ? e.target.closest("#follow-live-toggle-btn") : null;
+              if (!btn) return;
+              e.preventDefault();
+              state.followLive = !state.followLive;
+              if (!state.followLive) {
+                const pane = doc.getElementById("live-transcript-pane");
+                if (pane) {
+                  state.savedScrollTop = pane.scrollTop;
+                }
+              }
+              syncFollowButton();
+              if (state.followLive) {
+                applyScrollState(true);
+              }
+            });
+
+            let scheduled = false;
+            const scheduleApply = () => {
+              if (scheduled) return;
+              scheduled = true;
+              win.requestAnimationFrame(() => {
+                scheduled = false;
+                applyScrollState(false);
+              });
+            };
+
+            const wsObserver = new MutationObserver(() => {
+              const pane = doc.getElementById("live-transcript-pane");
+              const fbPane = doc.getElementById("live-feedback-pane");
+              if (!pane && !fbPane) {
+                state.lastPaneEl = null;
+                state.lastPaneSig = "";
+                state.lastFbEl = null;
+                return;
+              }
+              const sig = pane
+                ? `${pane.getAttribute("data-lesson-key") || ""}|${pane.getAttribute("data-turn-count") || ""}|${pane.scrollHeight}`
+                : "";
+              if (pane !== state.lastPaneEl || sig !== state.lastPaneSig || fbPane !== state.lastFbEl) {
+                scheduleApply();
+              } else {
+                syncFollowButton();
+              }
+            });
+            wsObserver.observe(doc.body, { childList: true, subtree: true });
+          }
+
+          applyScrollState(false);
+        } catch (e) {
+          console.warn("Could not install live workspace helpers:", e);
+        }
+      }
+
       streamlitBridge.setComponentReady();
-      updateFrameHeight();
+      updateFrameHeight(true);
       emitEvent("component_ready");
       setStatus("Ready to start");
       setUiState();
       clearWaveform();
       refreshMicrophones();
       setupParentFeedbackPopup();
-      new ResizeObserver(updateFrameHeight).observe(document.documentElement);
-      setTimeout(updateFrameHeight, 250);
-      setTimeout(setupParentFeedbackPopup, 500);
+      setupParentWorkspaceHelpers();
+      new ResizeObserver(() => updateFrameHeight()).observe(recorderEl);
+      setTimeout(() => updateFrameHeight(true), 250);
+      setTimeout(() => {
+        setupParentFeedbackPopup();
+        setupParentWorkspaceHelpers();
+      }, 500);
     </script>
   </body>
 </html>

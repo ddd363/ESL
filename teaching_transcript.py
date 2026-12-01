@@ -110,6 +110,127 @@ def student_note(root, student, profiles):
     return None, None
 
 
+def load_profile_map(path):
+    """Read optional approved student-profile mapping JSON if readable."""
+    if not path:
+        return {}
+    data = read_json(path)
+    return {
+        str(key): value
+        for key, value in data.items()
+        if isinstance(key, str) and (isinstance(value, str) or value is None)
+    }
+
+
+def resolve_student_context(
+    student,
+    audio_root,
+    vault_root,
+    profiles=None,
+    current_lesson_dir=None,
+    started_at=None,
+    max_note_chars=4000,
+    max_previous=3,
+):
+    """Resolve bounded, same-student notes and up to 3 eligible earlier feedback summaries.
+
+    Shared between the Open WebUI bridge and the Streamlit live teaching workspace.
+    Tolerates missing or inaccessible vaults, missing metadata, and older lessons.
+    """
+    cleaned_student = lesson_library.clean_student_name(student)
+    result = {
+        "student": cleaned_student,
+        "note_label": "",
+        "note_text": "",
+        "note_error": "",
+        "previous_lessons": [],
+    }
+    if not cleaned_student:
+        return result
+
+    profiles_map = profiles if isinstance(profiles, dict) else {}
+    if vault_root:
+        try:
+            root = Path(vault_root).resolve()
+            profile, label = student_note(root, cleaned_student, profiles_map)
+            if profile is not None:
+                resolved_profile = profile.resolve()
+                if resolved_profile.is_relative_to(root) and resolved_profile.suffix.lower() == ".md":
+                    try:
+                        with resolved_profile.open(encoding="utf-8") as file:
+                            text = file.read(max_note_chars).strip()
+                        if text:
+                            result["note_label"] = label or "Student notes"
+                            result["note_text"] = text
+                    except PermissionError:
+                        result["note_error"] = "Student notes could not be read (permission denied)."
+                    except (OSError, UnicodeError):
+                        pass
+        except PermissionError:
+            result["note_error"] = "Student notes folder is not accessible."
+        except OSError:
+            pass
+
+    if not audio_root:
+        return result
+
+    try:
+        audio_root_path = Path(audio_root).resolve()
+    except OSError:
+        return result
+
+    current_dir_resolved = None
+    current_ctime = None
+    if current_lesson_dir:
+        try:
+            current_dir_resolved = Path(current_lesson_dir).resolve()
+            if current_dir_resolved.exists():
+                current_ctime = current_dir_resolved.stat().st_ctime
+        except OSError:
+            current_dir_resolved = None
+
+    previous = []
+    for entry in lesson_library.list_lessons(str(audio_root)):
+        try:
+            entry_dir = Path(entry["dir"]).resolve()
+        except OSError:
+            continue
+        if current_dir_resolved is not None and entry_dir == current_dir_resolved:
+            continue
+        if entry_dir.parent != audio_root_path:
+            continue
+        if lesson_library.clean_student_name(entry["student"]).casefold() != cleaned_student.casefold():
+            continue
+        manifest = read_json(entry_dir / "session_manifest.json")
+        if manifest:
+            if manifest.get("status") != "ended":
+                continue
+            if started_at and manifest.get("started_at", "") >= started_at:
+                continue
+        elif current_ctime is not None and entry["modified"] >= current_ctime:
+            continue
+        feedback, _, snapshot = load_lesson_feedback(entry_dir)
+        if snapshot and not snapshot.get("is_complete"):
+            continue
+        counts = Counter(
+            item["label"].strip()[:80]
+            for item in feedback.values()
+            if isinstance(item, dict)
+            and item.get("status") == "ok"
+            and item.get("verdict") == "issue"
+            and isinstance(item.get("label"), str)
+            and item["label"].strip()
+        )
+        if counts:
+            summary = ", ".join(f"{label} ({count})" for label, count in counts.most_common(5))
+            previous.append(f"- {entry['recorded'] or entry['name']}: {summary}")
+        if len(previous) == max_previous:
+            break
+
+    result["previous_lessons"] = previous
+    return result
+
+
 def teaching_context(record, audio_root, vault_root, profiles):
     student = record["student"]
     folder = Path(audio_root) / record["folder"]
@@ -120,45 +241,20 @@ def teaching_context(record, audio_root, vault_root, profiles):
 
     if not student:
         return "\n\n".join(lines)
-    root = Path(vault_root).resolve()
-    profile, label = student_note(root, student, profiles)
-    if profile is not None:
-        profile = profile.resolve()
-        if profile.is_relative_to(root) and profile.suffix.lower() == ".md":
-            try:
-                with profile.open(encoding="utf-8") as file:
-                    text = file.read(4000).strip()
-                if text:
-                    lines.append(f"{label}:\n{text}")
-            except (OSError, UnicodeError):
-                pass
 
-    previous = []
-    for entry in lesson_library.list_lessons(audio_root):
-        entry_dir = Path(entry["dir"]).resolve()
-        if entry_dir == folder.resolve() or entry_dir.parent != Path(audio_root).resolve():
-            continue
-        if lesson_library.clean_student_name(entry["student"]).casefold() != student.casefold():
-            continue
-        manifest = read_json(entry_dir / "session_manifest.json")
-        if manifest and (manifest.get("status") != "ended" or
-                         manifest.get("started_at", "") >= record["started_at"]):
-            continue
-        if not manifest and entry["modified"] >= folder.stat().st_ctime:
-            continue
-        feedback, _, snapshot = load_lesson_feedback(entry_dir)
-        if snapshot and not snapshot["is_complete"]:
-            continue
-        counts = Counter(
-            item["label"].strip()[:80] for item in feedback.values()
-            if isinstance(item, dict) and item.get("status") == "ok" and item.get("verdict") == "issue"
-            and isinstance(item.get("label"), str) and item["label"].strip()
+    resolved = resolve_student_context(
+        student=student,
+        audio_root=audio_root,
+        vault_root=vault_root,
+        profiles=profiles,
+        current_lesson_dir=folder,
+        started_at=record.get("started_at"),
+    )
+    if resolved["note_text"]:
+        lines.append(f"{resolved['note_label']}:\n{resolved['note_text']}")
+    if resolved["previous_lessons"]:
+        lines.append(
+            "Previous lesson feedback (provisional ASR-based observations):\n"
+            + "\n".join(resolved["previous_lessons"])
         )
-        if counts:
-            summary = ", ".join(f"{label} ({count})" for label, count in counts.most_common(5))
-            previous.append(f"- {entry['recorded'] or entry['name']}: {summary}")
-        if len(previous) == 3:
-            break
-    if previous:
-        lines.append("Previous lesson feedback (provisional ASR-based observations):\n" + "\n".join(previous))
     return "\n\n".join(lines)
