@@ -330,6 +330,99 @@ def encode_copy_payload(markdown_text: str) -> str:
     return base64.b64encode((markdown_text or "").encode("utf-8")).decode("ascii")
 
 
+def render_live_context_strip_html(
+    identity: Dict[str, Any],
+    focus_areas: Sequence[str],
+    objective: str,
+    student_context: Optional[Dict[str, Any]],
+    picker_student: str = "",
+) -> str:
+    """Compact always-visible main-page context bar for browser extraction & at-a-glance reference.
+
+    Keeps the student identity, focus areas, edited objective, and bounded same-student
+    notes/prior findings in visible main-page DOM text even while the Lesson context
+    popover is closed, without consuming large vertical space.
+    """
+    student = identity.get("student") or "Unassigned"
+    cleaned_picker = lesson_library.clean_student_name(picker_student)
+    show_distinct_next = (
+        not identity.get("is_draft")
+        and cleaned_picker
+        and cleaned_picker.casefold() != student.casefold()
+    )
+    lesson_name = identity.get("lesson_name") or ("Draft" if identity.get("is_draft") else "")
+    normalized_focus = normalize_focus_areas(focus_areas)
+    normalized_objective = normalize_objective(objective)
+
+    identity_bits = [f'<span class="ctx-strip-student"><strong>{html.escape(student)}</strong></span>']
+    if lesson_name:
+        identity_bits.append(f'<span class="ctx-strip-muted">({html.escape(lesson_name)})</span>')
+    if show_distinct_next:
+        identity_bits.append(
+            f'<span class="ctx-strip-next" title="Selected student for the next recording">'
+            f'Next rec: {html.escape(cleaned_picker)}</span>'
+        )
+    focus_text = ", ".join(normalized_focus) if normalized_focus else "No focus"
+    identity_bits.append(f'<span class="ctx-strip-sep">·</span><span><strong>Focus:</strong> {html.escape(focus_text)}</span>')
+    if normalized_objective:
+        identity_bits.append(
+            f'<span class="ctx-strip-sep">·</span>'
+            f'<span data-testid="ctx-objective"><strong>Objective:</strong> {html.escape(normalized_objective)}</span>'
+        )
+    else:
+        identity_bits.append(
+            '<span class="ctx-strip-sep">·</span>'
+            '<span class="ctx-strip-muted" data-testid="ctx-objective">No objective set</span>'
+        )
+
+    ctx = student_context or {}
+    ctx_student = lesson_library.clean_student_name(ctx.get("student") or "")
+    resolved_student = lesson_library.clean_student_name(identity.get("student") or "")
+    same_student = bool(resolved_student) and ctx_student.casefold() == resolved_student.casefold()
+
+    detail_lines: List[str] = []
+    if same_student:
+        note_text = _sanitize_markdown_text(ctx.get("note_text") or "")
+        note_label = _sanitize_markdown_text(ctx.get("note_label") or "Student notes")
+        if note_text:
+            detail_lines.append(
+                f'<div class="ctx-strip-detail"><strong>{html.escape(note_label)}:</strong> '
+                f'{html.escape(note_text)}</div>'
+            )
+        prev_items = [
+            _sanitize_markdown_text(item)
+            for item in (ctx.get("previous_lessons") or [])
+            if isinstance(item, str) and item.strip()
+        ]
+        if prev_items:
+            joined = " | ".join(item.lstrip("- ").strip() for item in prev_items)
+            detail_lines.append(
+                f'<div class="ctx-strip-detail"><strong>Prior findings:</strong> {html.escape(joined)}</div>'
+            )
+
+    return (
+        '<div id="live-context-summary" class="live-context-strip" tabindex="0" '
+        'role="region" aria-label="Lesson context summary">'
+        f'<div class="ctx-strip-primary" data-testid="ctx-student">{" ".join(identity_bits)}</div>'
+        f'{"".join(detail_lines)}'
+        '</div>'
+    )
+
+
+def render_live_split_divider_html() -> str:
+    """Render the adjustable horizontal divider between transcript and feedback panels."""
+    return (
+        '<div id="live-split-divider" class="live-split-divider" role="separator" '
+        'aria-orientation="horizontal" aria-label="Resize transcript and feedback panels" '
+        'aria-valuemin="25" aria-valuemax="80" aria-valuenow="60" tabindex="0" '
+        'title="Drag or use Up/Down arrows to resize panels; double-click or press 0 to reset 60/40">'
+        '<span class="live-split-grip" aria-hidden="true"></span>'
+        '<button type="button" id="live-split-reset-btn" class="live-split-reset-btn" '
+        'title="Reset split to 60/40" hidden>60/40</button>'
+        '</div>'
+    )
+
+
 def render_live_context_summary_html(
     identity: Dict[str, Any],
     focus_areas: Sequence[str],

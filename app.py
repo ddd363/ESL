@@ -2772,6 +2772,7 @@ def init_session_state():
         "inspection_snapshot_cache": None,
         "cached_lessons_list": None,
         "full_pipeline_last_status": "",
+        "deferred_completed_job": None,
         "lesson_context_bound_key": None,
         "lesson_context_draft_focus": [],
         "lesson_context_draft_objective": "",
@@ -3131,142 +3132,462 @@ def handle_recorder_event(payload):
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
-def render_styles(hide_load_dock=False):
+def render_styles(is_live_view=False, hide_load_dock=False):
     hide_dock_css = (
         ".st-key-full_tools_load_dock { display: none !important; }"
         if hide_load_dock
         else ""
     )
+    live_viewport_css = """
+        header[data-testid="stHeader"],
+        header[data-testid="stHeader"] [data-testid="stToolbar"],
+        header[data-testid="stHeader"] .stAppToolbar {
+            height: 1.75rem !important;
+            min-height: 1.75rem !important;
+            max-height: 1.75rem !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            background: transparent !important;
+            overflow: hidden !important;
+        }
+        [data-testid="stMainBlockContainer"] {
+            height: 100dvh !important;
+            max-height: 100dvh !important;
+            max-width: 100% !important;
+            padding: 1.95rem 0.65rem 0.35rem 0.65rem !important;
+            box-sizing: border-box !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow-x: hidden !important;
+            overflow-y: auto !important;
+        }
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+            flex: 1 1 auto !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0.22rem !important;
+        }
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > * {
+            flex: 0 0 auto;
+        }
+        /* Cancel Streamlit's -1rem bottom margin on markdown containers inside fixed chrome */
+        .st-key-status_host [data-testid="stMarkdownContainer"],
+        .st-key-workspace_main [data-testid="stMarkdownContainer"] {
+            margin-bottom: 0 !important;
+        }
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(style),
+        .st-key-bg_watcher_host,
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-bg_watcher_host) {
+            position: absolute !important;
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            pointer-events: none !important;
+        }
+        /* Flex chain: stMainBlockContainer -> stVerticalBlock -> stLayoutWrapper -> .st-key-workspace_main */
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > *:has(.st-key-workspace_main) {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: auto !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .st-key-workspace_main {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0 !important;
+            overflow: hidden !important;
+        }
+        /* Direct children of .st-key-workspace_main are stLayoutWrapper elements wrapping each panel */
+        .st-key-workspace_main > *:has(.st-key-live_transcript_panel) {
+            flex: var(--live-split-top, 600) 1 0 !important;
+            min-height: 110px !important;
+            height: auto !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .st-key-live_transcript_panel {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0 !important;
+            overflow: hidden !important;
+        }
+        .st-key-workspace_main > *:has(.st-key-live_divider_host),
+        .st-key-live_divider_host {
+            flex: 0 0 auto !important;
+            min-height: 0 !important;
+            height: auto !important;
+            gap: 0 !important;
+        }
+        .st-key-workspace_main > *:has(.st-key-live_feedback_panel) {
+            flex: var(--live-split-bottom, 400) 1 0 !important;
+            min-height: 86px !important;
+            height: auto !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .st-key-live_feedback_panel {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0 !important;
+            overflow: hidden !important;
+        }
+        /* Keep stationary panel headers fixed-height and stretch every wrapper down to the scroll panes */
+        .st-key-live_transcript_panel > *:has(.live-panel-bar),
+        .st-key-live_feedback_panel > *:has(.live-panel-bar) {
+            flex: 0 0 auto !important;
+            height: auto !important;
+        }
+        .st-key-live_transcript_panel *:has(#live-transcript-pane),
+        .st-key-live_feedback_panel *:has(#live-feedback-pane) {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+        }
+        .live-transcript-pane, .live-feedback-pane {
+            flex: 1 1 0 !important;
+            min-height: 0 !important;
+            height: 100% !important;
+            max-height: none !important;
+            box-sizing: border-box !important;
+        }
+        @media (max-height: 540px) {
+            header[data-testid="stHeader"],
+            header[data-testid="stHeader"] [data-testid="stToolbar"],
+            header[data-testid="stHeader"] .stAppToolbar {
+                height: 1.4rem !important;
+                min-height: 1.4rem !important;
+                max-height: 1.4rem !important;
+            }
+            [data-testid="stMainBlockContainer"] {
+                padding: 1.55rem 0.5rem 0.25rem 0.5rem !important;
+            }
+            [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+                gap: 0.14rem !important;
+            }
+            .st-key-workspace_main > *:has(.st-key-live_transcript_panel) {
+                min-height: 96px !important;
+            }
+            .st-key-workspace_main > *:has(.st-key-live_feedback_panel) {
+                min-height: 76px !important;
+            }
+        }
+    """ if is_live_view else """
+        .block-container { padding-top: 3.4rem; padding-bottom: 1.5rem; overflow-x: hidden; }
+    """
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 3.6rem; padding-bottom: 1.5rem; overflow-x: hidden; }
-        .workspace-title {
-            font-size: 1.35rem; font-weight: 700; margin: 0; line-height: 1.25;
-            color: #1d2939;
+        /* Compact shared toolbar row stays horizontal even at narrow widths (420px+) */
+        .st-key-shared_header [data-testid="stVerticalBlock"] { gap: 0.2rem !important; }
+        .st-key-shared_header [data-testid="stHorizontalBlock"] {
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
+            gap: 0.35rem !important;
         }
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(1) {
+            flex: 1 1 150px !important;
+            min-width: 120px !important;
+            width: auto !important;
+        }
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(2) {
+            flex: 0 0 auto !important;
+            min-width: 84px !important;
+            width: auto !important;
+        }
+        .st-key-shared_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:nth-child(3) {
+            flex: 0 0 auto !important;
+            min-width: 90px !important;
+            width: auto !important;
+        }
+        .st-key-shared_header button, .st-key-shared_header [data-testid="stPopover"] > button {
+            min-height: 32px !important;
+            padding: 0.2rem 0.6rem !important;
+            font-size: 0.82rem !important;
+            white-space: nowrap !important;
+        }
+        .st-key-shared_header [data-baseweb="select"] > div {
+            min-height: 32px !important;
+            font-size: 0.84rem !important;
+        }
+        .st-key-recorder_host [data-testid="stVerticalBlock"],
+        .st-key-status_host [data-testid="stVerticalBlock"] {
+            gap: 0.15rem !important;
+        }
+        .st-key-recorder_host iframe {
+            display: block !important;
+            margin: 0 !important;
+        }
+
         .lesson-status {
-            display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
-            font-size: 0.86rem; color: #596273; margin: 2px 0 6px 0;
+            display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+            font-size: 0.78rem; color: #596273; margin: 0; line-height: 1.3;
         }
         .lesson-status .state {
-            font-weight: 700; padding: 2px 10px; border-radius: 999px; font-size: 0.78rem;
+            font-weight: 700; padding: 1px 8px; border-radius: 999px; font-size: 0.74rem;
         }
         .lesson-status .state.recording { background: #d8f3e7; color: #0f5743; }
         .lesson-status .state.paused { background: #fdf0d5; color: #8a5a10; }
         .lesson-status .state.ended { background: #e4e8ef; color: #384152; }
         .lesson-status .state.idle { background: #e4e8ef; color: #384152; }
+        .lesson-status .status-warn {
+            background: #fef3f2; color: #b42318; border: 1px solid #fecdca;
+            padding: 0 6px; border-radius: 999px; font-weight: 600;
+        }
+        .lesson-status .status-next {
+            background: #eff4ff; color: #175cd3; padding: 0 6px; border-radius: 999px; font-weight: 600;
+        }
 
-        /* Phase 1 Live Teaching Workspace */
+        /* Always-visible compact Lesson context strip (keeps objective & notes in browser DOM) */
+        .live-context-strip {
+            border: 1px solid #e0e5ec; border-radius: 7px;
+            padding: 3px 8px; background: #f8fafc;
+            font-size: 0.77rem; line-height: 1.35; color: #344054;
+            max-height: 28px; overflow-y: auto; overflow-x: hidden;
+            overscroll-behavior: contain;
+        }
+        .live-context-strip:focus-visible { outline: 2px solid #175cd3; outline-offset: 1px; }
+        .ctx-strip-primary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ctx-strip-sep { color: #98a2b3; margin: 0 4px; }
+        .ctx-strip-muted { color: #667085; }
+        .ctx-strip-next {
+            background: #eff4ff; color: #175cd3; border-radius: 999px;
+            padding: 0 6px; font-size: 0.72rem; font-weight: 600; margin-left: 4px;
+        }
+        .ctx-strip-detail {
+            margin-top: 3px; padding-top: 3px; border-top: 1px dashed #e4e7ec;
+            white-space: normal; word-break: break-word; font-size: 0.75rem; color: #475467;
+        }
+
+        /* Popover Lesson Context card */
         .live-context-summary {
-            border: 1px solid #d8dee6; border-radius: 10px;
-            padding: 10px 12px; background: #f8fafc;
-            font-size: 0.88rem; line-height: 1.45; color: #202735;
+            border: 1px solid #d8dee6; border-radius: 8px;
+            padding: 8px 10px; background: #f8fafc;
+            font-size: 0.84rem; line-height: 1.4; color: #202735;
             margin-top: 4px;
         }
-        .ctx-meta-row {
-            display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline;
-            margin-bottom: 4px;
-        }
-        .ctx-field { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+        .ctx-meta-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; margin-bottom: 4px; }
+        .ctx-field { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
         .ctx-label { font-weight: 700; color: #344054; }
-        .ctx-lesson-tag { font-size: 0.78rem; color: #667085; }
+        .ctx-lesson-tag { font-size: 0.76rem; color: #667085; }
         .ctx-pill {
-            display: inline-block; padding: 1px 8px; border-radius: 999px;
-            background: #e6f4ef; color: #0f5743; font-size: 0.76rem; font-weight: 600;
-            margin-right: 4px;
+            display: inline-block; padding: 1px 7px; border-radius: 999px;
+            background: #e6f4ef; color: #0f5743; font-size: 0.74rem; font-weight: 600;
         }
-        .ctx-objective-row { margin-bottom: 6px; word-break: break-word; }
-        .ctx-muted { color: #667085; font-style: italic; font-size: 0.84rem; }
+        .ctx-objective-row { margin-bottom: 5px; word-break: break-word; }
+        .ctx-muted { color: #667085; font-style: italic; font-size: 0.8rem; }
         .ctx-notes-box {
-            max-height: 112px; overflow-y: auto; overflow-x: hidden;
+            max-height: 150px; overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
-            border-top: 1px solid #e4e7ec; padding-top: 6px; margin-top: 4px;
-            font-size: 0.83rem; color: #344054;
+            border-top: 1px solid #e4e7ec; padding-top: 5px; margin-top: 4px;
+            font-size: 0.8rem; color: #344054;
         }
         .ctx-notes-box:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; border-radius: 4px; }
-        .ctx-note-block { margin-bottom: 6px; }
-        .ctx-note-heading { font-weight: 700; font-size: 0.78rem; color: #475467; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 2px; }
+        .ctx-note-block { margin-bottom: 5px; }
+        .ctx-note-heading { font-weight: 700; font-size: 0.74rem; color: #475467; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 2px; }
         .ctx-note-body { white-space: pre-wrap; word-break: break-word; }
-        .ctx-prior-list { margin: 2px 0 0 18px; padding: 0; }
+        .ctx-prior-list { margin: 2px 0 0 16px; padding: 0; }
         .ctx-prior-list li { margin-bottom: 2px; }
 
+        /* Stationary Panel Headers & Scrollable Bodies */
         .live-panel-bar {
             display: flex; justify-content: space-between; align-items: center;
-            gap: 8px; flex-wrap: wrap; margin: 8px 0 6px 0;
+            gap: 6px; flex-wrap: wrap;
+            padding: 3px 8px;
+            background: #f2f4f7;
+            border: 1px solid #d8dee6; border-bottom: 0;
+            border-radius: 8px 8px 0 0;
         }
         .live-panel-title {
-            font-size: 0.98rem; font-weight: 700; color: #1d2939; margin: 0;
+            font-size: 0.84rem; font-weight: 700; color: #1d2939; margin: 0;
+            display: inline-flex; align-items: center; gap: 6px;
         }
         .live-panel-actions {
-            display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap;
+            display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap;
         }
         .live-toolbar-btn {
-            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 6px;
-            padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #344054;
-            cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 5px;
+            padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: #344054;
+            cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+            line-height: 1.4;
             transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
         }
         .live-toolbar-btn:hover { background: #f9fafb; border-color: #98a2b3; color: #101828; }
-        .live-toolbar-btn:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; }
+        .live-toolbar-btn:focus-visible { outline: 2px solid #175cd3; outline-offset: 1px; }
         .live-toolbar-btn.is-following { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
         .live-toolbar-btn.is-paused { background: #fffaeb; border-color: #fec84b; color: #b54708; }
         .live-toolbar-btn.copied { background: #ecfdf3; border-color: #6ce9a6; color: #027a48; }
 
         .live-scroll-pane {
-            border: 1px solid #d8dee6; border-radius: 10px;
-            padding: 12px 14px; background: #fbfcfd;
+            border: 1px solid #d8dee6; border-radius: 0 0 8px 8px;
+            padding: 8px 11px; background: #fbfcfd;
             overflow-y: auto; overflow-x: hidden;
             overscroll-behavior: contain;
             word-wrap: break-word; overflow-wrap: anywhere;
             user-select: text;
         }
-        .live-scroll-pane:focus-visible { outline: 2px solid #175cd3; outline-offset: 2px; }
-        .live-transcript-pane { height: clamp(260px, 44vh, 520px); }
-        .live-feedback-pane { height: clamp(140px, 22vh, 260px); }
-        .live-empty-state { color: #667085; font-size: 0.9rem; line-height: 1.5; }
+        .live-scroll-pane:focus-visible { outline: 2px solid #175cd3; outline-offset: -2px; }
+        .live-empty-state { color: #667085; font-size: 0.84rem; line-height: 1.45; }
 
+        .live-turn { margin: 0 0 4px 0 !important; line-height: 1.4 !important; font-size: 0.87rem; }
+        .live-turn .ts { font-size: 0.73rem !important; margin-right: 5px !important; }
+        .live-turn .speaker { margin-right: 4px !important; }
         .live-turn.interim {
             border-left: 3px dashed #98a2b3;
             background: #f2f4f7;
-            padding: 4px 8px;
+            padding: 3px 7px;
             border-radius: 4px;
         }
-        .live-interim-badge {
-            font-weight: 700; color: #475467 !important;
-        }
+        .live-interim-badge { font-weight: 700; color: #475467 !important; }
 
+        /* Adjustable horizontal divider */
+        .live-split-divider {
+            height: 11px;
+            display: flex; align-items: center; justify-content: center; gap: 8px;
+            cursor: row-resize;
+            user-select: none;
+            position: relative;
+        }
+        .live-split-divider:hover .live-split-grip,
+        .live-split-divider.dragging .live-split-grip,
+        .live-split-divider:focus-visible .live-split-grip {
+            background: #175cd3;
+            width: 56px;
+        }
+        .live-split-divider:focus-visible { outline: 2px solid #175cd3; outline-offset: -1px; border-radius: 4px; }
+        .live-split-grip {
+            width: 38px; height: 4px; border-radius: 999px;
+            background: #cbd5e1;
+            transition: background 0.12s ease, width 0.12s ease;
+        }
+        .live-split-reset-btn {
+            font-size: 10.5px; font-weight: 700;
+            padding: 0 6px; height: 16px; line-height: 14px;
+            border: 1px solid #cbd5e1; border-radius: 999px;
+            background: #ffffff; color: #475467; cursor: pointer;
+        }
+        .live-split-reset-btn[hidden] { display: none !important; }
+        .live-split-reset-btn:hover { background: #eff4ff; border-color: #84adff; color: #175cd3; }
+
+        /* Compact Live AI feedback cards */
         .live-ai-status-banner {
-            display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-            font-size: 0.85rem; color: #344054;
-            padding: 8px 10px; border-radius: 8px;
+            display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+            font-size: 0.78rem; color: #344054;
+            padding: 5px 8px; border-radius: 6px;
             background: #f2f4f7; border: 1px solid #e4e7ec;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
         }
         .live-ai-badge {
-            font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
-            letter-spacing: 0.04em; padding: 1px 7px; border-radius: 999px;
+            font-size: 0.66rem; font-weight: 700; text-transform: uppercase;
+            letter-spacing: 0.04em; padding: 1px 6px; border-radius: 999px;
             background: #dbeafe; color: #1d4ed8;
         }
-        .live-ai-placeholder { font-size: 0.84rem; color: #667085; line-height: 1.5; }
-        .live-ai-cards { display: flex; flex-direction: column; gap: 8px; }
+        .live-ai-placeholder { font-size: 0.8rem; color: #667085; line-height: 1.4; }
+        .live-ai-cards { display: flex; flex-direction: column; gap: 5px; }
         .live-ai-card {
-            border: 1px solid #e4e7ec; border-radius: 8px; padding: 8px 10px;
-            background: #ffffff; font-size: 0.85rem; line-height: 1.45;
+            border: 1px solid #e4e7ec; border-radius: 6px; padding: 5px 8px;
+            background: #ffffff; font-size: 0.8rem; line-height: 1.35;
         }
         .live-ai-card.priority-high { border-left: 3px solid #d92d20; }
-        .ai-card-header { display: flex; gap: 6px; align-items: center; margin-bottom: 3px; }
-        .ai-card-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; color: #667085; }
-        .ai-card-cat { font-weight: 700; font-size: 0.74rem; text-transform: uppercase; color: #175cd3; }
-        .ai-card-snippet { font-style: italic; color: #667085; margin-bottom: 3px; }
+        .ai-card-header { display: flex; gap: 5px; align-items: center; margin-bottom: 2px; }
+        .ai-card-ts { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; color: #667085; }
+        .ai-card-cat { font-weight: 700; font-size: 0.7rem; text-transform: uppercase; color: #175cd3; }
+        .ai-card-snippet { font-style: italic; color: #667085; margin-bottom: 2px; font-size: 0.77rem; }
         .ai-card-body { color: #1d2939; }
-        .ai-card-action { color: #0f5743; font-weight: 600; margin-top: 3px; }
+        .ai-card-action { color: #0f5743; font-weight: 600; margin-top: 2px; }
 
-        @media (max-width: 760px) {
-            .block-container { padding-left: 0.75rem; padding-right: 0.75rem; padding-top: 3.4rem; }
-            .live-transcript-pane { height: clamp(230px, 40vh, 420px); }
-            .live-feedback-pane { height: clamp(130px, 20vh, 220px); }
-            .live-toolbar-btn { padding: 4px 8px; font-size: 12px; }
+        /* Floating Microphone Settings Popover (parent-mounted, zero layout shift) */
+        .mic-settings-popover {
+            position: fixed;
+            z-index: 999990;
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.08);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            color: #1d2939;
+        }
+        .mic-settings-popover[hidden] { display: none !important; }
+        .mic-popover-header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 8px 12px;
+            background: #f8fafc; border-bottom: 1px solid #e4e7ec;
+            flex: 0 0 auto;
+        }
+        .mic-popover-title { font-size: 13px; font-weight: 700; color: #1d2939; }
+        .mic-popover-close {
+            background: #ffffff; border: 1px solid #d0d5dd; border-radius: 5px;
+            padding: 2px 8px; font-size: 12px; font-weight: 600; color: #344054; cursor: pointer;
+        }
+        .mic-popover-close:hover { background: #f2f4f7; color: #101828; }
+        .mic-popover-body {
+            padding: 10px 12px;
+            overflow-y: auto; overflow-x: hidden;
+            overscroll-behavior: contain;
+            flex: 1 1 auto;
+        }
+        .mic-popover-warning {
+            color: #b54708; background: #fffaeb; border: 1px solid #fec84b;
+            border-radius: 6px; padding: 5px 8px; font-size: 12px; font-weight: 600;
+            margin-bottom: 8px;
+        }
+        .mic-popover-grid {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 10px;
+        }
+        .mic-party-card {
+            display: flex; flex-direction: column; gap: 5px;
+            padding: 8px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fbfcfd;
+            min-width: 0;
+        }
+        .mic-party-label { font-size: 12px; font-weight: 700; color: #344054; }
+        .mic-select {
+            width: 100%; max-width: 100%; min-width: 0;
+            padding: 4px 6px; font-size: 12.5px;
+            border: 1px solid #d0d5dd; border-radius: 5px; background: #ffffff; color: #1d2939;
+            text-overflow: ellipsis;
+        }
+        .mic-loopback-label { font-size: 12px; color: #344054; display: flex; align-items: center; gap: 5px; }
+        .mic-mode-hint { font-size: 11px; color: #667085; }
+        .mic-mode-hint.loopback { color: #0f5743; font-weight: 600; }
+        .mic-waveforms-grid {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 8px; margin-top: 10px;
+        }
+        .mic-wave-card { display: flex; flex-direction: column; gap: 3px; }
+        .mic-wave-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #475467; letter-spacing: 0.04em; }
+        .mic-wave-card canvas { width: 100%; height: 48px; border-radius: 6px; background: #eef3f2; }
+
+        @media (max-width: 580px) {
+            .live-panel-bar { padding: 2px 6px; }
+            .live-panel-title { font-size: 0.78rem; }
+            .live-toolbar-btn { padding: 2px 6px; font-size: 11px; }
+            .live-scroll-pane { padding: 6px 8px; }
+            .live-turn { font-size: 0.82rem; }
+            .live-context-strip { max-height: 24px; font-size: 0.73rem; }
         }
 
         .transcript-pane {
@@ -3519,8 +3840,23 @@ def render_styles(hide_load_dock=False):
             .ai-card-cat { color: #60a5fa; }
             .ai-card-body { color: #f1f5f9; }
             .ai-card-action { color: #34d399; }
+            .live-context-strip { background: #0f172a; border-color: #1e293b; color: #cbd5e1; }
+            .ctx-strip-detail { border-top-color: #1e293b; color: #94a3b8; }
+            .ctx-strip-next, .lesson-status .status-next { background: #1e3a8a; color: #93c5fd; }
+            .lesson-status .status-warn { background: #450a0a; border-color: #991b1b; color: #fecaca; }
+            .live-panel-bar { background: #1e293b; border-color: #334155; }
+            .live-split-grip { background: #475569; }
+            .live-split-reset-btn { background: #1e293b; border-color: #475569; color: #cbd5e1; }
+            .mic-settings-popover { background: #0f172a; border-color: #334155; color: #f1f5f9; }
+            .mic-popover-header { background: #1e293b; border-bottom-color: #334155; }
+            .mic-popover-title, .mic-party-label { color: #f8fafc; }
+            .mic-popover-close, .mic-select { background: #1e293b; border-color: #475569; color: #f8fafc; }
+            .mic-party-card { background: #1e293b; border-color: #334155; }
+            .mic-loopback-label { color: #e2e8f0; }
+            .mic-mode-hint, .mic-wave-label { color: #94a3b8; }
         }
         """
+        + live_viewport_css
         + hide_dock_css
         + """
         </style>
@@ -4075,6 +4411,36 @@ def _poll_background_jobs_tick():
             st.rerun()
 
 
+def _collect_live_warning_badges():
+    """Return concise warning badges for audio-saving failures, disconnected providers, or missing keys."""
+    warnings = []
+    session = live_runtime.get_active_session()
+    if session and session.state in ("recording", "paused"):
+        for src, track in session.tracks.items():
+            if getattr(track.recorder, "error", None):
+                warnings.append(f"Audio save error ({src})")
+        pm = live_runtime.get_provider_manager()
+        for provider_name, streamers in (
+            ("Deepgram", pm.deepgram_streamers),
+            ("Gladia", pm.gladia_streamers),
+            ("AssemblyAI", pm.assemblyai_streamers),
+        ):
+            for src, streamer in streamers.items():
+                snap = streamer.snapshot()
+                if snap.get("error"):
+                    warnings.append(f"{provider_name} {src} disconnected")
+    missing_keys = []
+    if not os.environ.get("DEEPGRAM_API_KEY"):
+        missing_keys.append("DEEPGRAM_API_KEY")
+    if not os.environ.get("REPLICATE_API_TOKEN"):
+        missing_keys.append("REPLICATE_API_TOKEN")
+    if not deepseek_api_key():
+        missing_keys.append("DEEPSEEK_API_KEY")
+    if missing_keys:
+        warnings.append(f"Missing: {', '.join(missing_keys)}")
+    return warnings
+
+
 def render_status_bar():
     state = st.session_state.lesson_state
     state_labels = {
@@ -4084,36 +4450,37 @@ def render_status_bar():
         "ended": "Lesson ended",
     }
     parts = [f'<span class="state {state}">{state_labels.get(state, state)}</span>']
-    # Named first: a lesson filed under the wrong student is only obvious if
-    # the name is visible while it is being recorded.
     identity = get_current_lesson_identity()
     student = identity.get("student")
+    picker_student = lesson_library.clean_student_name(st.session_state.get("student_name") or "")
     if state == "idle" and student:
         parts.append(f"<span><b>{html.escape(student)}</b> next</span>")
     elif student and state != "idle":
         parts.append(f"<span><b>{html.escape(student)}</b></span>")
+        if picker_student and picker_student.casefold() != student.casefold():
+            parts.append(
+                f'<span class="status-next" title="Selected student for next recording">'
+                f'Next rec: {html.escape(picker_student)}</span>'
+            )
     lesson_dir = st.session_state.get("lesson_dir")
     if lesson_dir:
         parts.append(f"<span>{html.escape(os.path.basename(lesson_dir))}</span>")
     if st.session_state.get("autosave_last_clock"):
-        parts.append(f"<span>Autosaved {st.session_state.autosave_last_clock}</span>")
-    # Audio is the one thing that cannot be reconstructed later, so say plainly
-    # that it is on disk and growing rather than leaving it to be assumed.
+        parts.append(f"<span>Saved {st.session_state.autosave_last_clock}</span>")
     recording = lesson_recording_status()
     if recording:
         seconds, megabytes = recording
         parts.append(
-            f"<span>Audio saved {_format_clock(seconds)} ({megabytes:.0f} MB)</span>"
+            f"<span>Audio {_format_clock(seconds)} ({megabytes:.1f} MB)</span>"
         )
-    missing_keys = []
-    if not os.environ.get("DEEPGRAM_API_KEY"):
-        missing_keys.append("DEEPGRAM_API_KEY")
-    if not os.environ.get("REPLICATE_API_TOKEN"):
-        missing_keys.append("REPLICATE_API_TOKEN")
-    if not deepseek_api_key():
-        missing_keys.append("DEEPSEEK_API_KEY")
-    if missing_keys:
-        parts.append(f'<span style="color:#b00020;">Missing: {", ".join(missing_keys)}</span>')
+    for warning in _collect_live_warning_badges():
+        parts.append(f'<span class="status-warn">{html.escape(warning)}</span>')
+    deferred = st.session_state.get("deferred_completed_job")
+    if deferred:
+        folder_name = os.path.basename(os.path.normpath(deferred.get("lesson_dir") or ""))
+        parts.append(
+            f'<span class="status-next">Job ready: {html.escape(folder_name)}</span>'
+        )
     st.markdown(f'<div class="lesson-status">{"".join(parts)}</div>', unsafe_allow_html=True)
 
 
@@ -4770,6 +5137,34 @@ def poll_replicate_job():
         st.session_state.replicate_error = result.get("error") or "Replicate transcription failed."
 
 
+def _is_recording_or_paused():
+    if st.session_state.get("lesson_state") in ("recording", "paused"):
+        return True
+    active = live_runtime.get_active_session()
+    return bool(active and active.state in ("recording", "paused"))
+
+
+def apply_deferred_completed_job_if_safe():
+    """Auto-reopen a deferred background job ONLY when no lesson is active or open."""
+    deferred = st.session_state.get("deferred_completed_job")
+    if not deferred:
+        return False
+    if _is_recording_or_paused():
+        return False
+    if st.session_state.get("lesson_state") != "idle" or st.session_state.get("lesson_dir"):
+        return False
+    st.session_state.deferred_completed_job = None
+    lesson_dir = deferred.get("lesson_dir")
+    if lesson_dir and os.path.isdir(lesson_dir):
+        load_lesson_into_session(lesson_dir)
+        if deferred.get("kind") == "deepgram_batch":
+            st.session_state.deepgram_batch_note = deferred.get("note") or ""
+        elif deferred.get("kind") == "full_pipeline":
+            st.session_state.full_pipeline_note = deferred.get("note") or "Full pipeline complete."
+        return True
+    return False
+
+
 def poll_deepgram_batch_job():
     future = st.session_state.deepgram_batch_future
     if future is None:
@@ -4787,13 +5182,26 @@ def poll_deepgram_batch_job():
             result.get("error") or "Deepgram transcription failed."
         )
         return
+    counts = result.get("counts") or {}
+    note = "Transcript written — " + ", ".join(
+        f"{count} {source} words" for source, count in sorted(counts.items())
+    )
+    if _is_recording_or_paused():
+        # Never terminate active recording streams or hijack the live lesson.
+        st.session_state.deferred_completed_job = {
+            "kind": "deepgram_batch",
+            "lesson_dir": result["lesson_dir"],
+            "note": note,
+        }
+        st.session_state.deepgram_batch_note = (
+            f"{note} (saved to disk; deferred opening while recording is active)"
+        )
+        log_event("deepgram_batch_reopen_deferred", lesson_dir=result["lesson_dir"])
+        return
     # Reopen from the files the job just wrote, so what is on screen is what is
     # on disk rather than a second in-memory copy that could drift from it.
     load_lesson_into_session(result["lesson_dir"])
-    counts = result.get("counts") or {}
-    st.session_state.deepgram_batch_note = "Transcript written — " + ", ".join(
-        f"{count} {source} words" for source, count in sorted(counts.items())
-    )
+    st.session_state.deepgram_batch_note = note
 
 
 def poll_synthesis_job():
@@ -4829,7 +5237,19 @@ def poll_full_pipeline_job():
     if not result.get("ok"):
         st.session_state.full_pipeline_error = result.get("error") or "Full pipeline failed."
         return
-    
+
+    if _is_recording_or_paused():
+        st.session_state.deferred_completed_job = {
+            "kind": "full_pipeline",
+            "lesson_dir": result["lesson_dir"],
+            "note": "Full pipeline complete.",
+        }
+        st.session_state.full_pipeline_note = (
+            "Full pipeline complete (saved to disk; deferred opening while recording is active)."
+        )
+        log_event("full_pipeline_reopen_deferred", lesson_dir=result["lesson_dir"])
+        return
+
     # Reload lesson from files to show all transcripts
     load_lesson_into_session(result["lesson_dir"])
     st.session_state.full_pipeline_note = "Full pipeline complete."
@@ -5112,12 +5532,17 @@ def render_deepseek_inspection_window(raw_snapshot=None):
                 st.markdown("<div style='margin-bottom:8px; border-bottom:1px solid #ececec;'></div>", unsafe_allow_html=True)
 
 
-def render_live_teaching_workspace():
-    """Phase 1 default workspace: Lesson context + independent Transcript and AI feedback panels."""
-    identity = get_current_lesson_identity()
-    sync_lesson_context_for_identity(identity)
-    student_context = get_cached_student_context(identity)
+def _toggle_workspace_view():
+    current = st.session_state.get("workspace_view", live_workspace.DEFAULT_WORKSPACE_VIEW)
+    target = "Full tools" if current == "Live teaching" else "Live teaching"
+    st.session_state.workspace_view = target
+    st.session_state.workspace_view_choice = target
+    if target == "Full tools":
+        st.session_state.full_tools_visited = True
 
+
+def render_lesson_context_popover(identity, student_context):
+    """Collapsed-by-default floating popover for editing focus areas, objective, and reading notes."""
     focus_key, obj_key = _lesson_context_widget_keys(identity)
     current_focus = live_workspace.normalize_focus_areas(
         st.session_state.get("active_lesson_focus")
@@ -5126,89 +5551,145 @@ def render_live_teaching_workspace():
         st.session_state.get("active_lesson_objective")
     )
 
-    with st.expander("Lesson context", expanded=True):
-        ctx_col1, ctx_col2 = st.columns([2, 3])
-        with ctx_col1:
-            chosen_focus = st.multiselect(
-                "Focus areas",
-                list(live_workspace.FOCUS_AREA_OPTIONS),
-                default=current_focus,
-                key=focus_key,
-                on_change=on_lesson_context_changed,
-                kwargs={"focus_key": focus_key, "obj_key": obj_key},
-                help="Select one or more focus areas for this lesson.",
-            )
-            st.session_state.active_lesson_focus = live_workspace.normalize_focus_areas(chosen_focus)
-        with ctx_col2:
-            obj_col, refresh_col = st.columns([3.3, 1.3])
-            with obj_col:
-                edited_objective = st.text_input(
-                    "Lesson objective",
-                    value=current_objective,
-                    key=obj_key,
-                    max_chars=live_workspace.MAX_OBJECTIVE_CHARS,
-                    placeholder="e.g. Practice IELTS Part 2 fluency and past-tense accuracy",
-                    on_change=on_lesson_context_changed,
-                    kwargs={"focus_key": focus_key, "obj_key": obj_key},
-                    help="Editable before recording, during recording, and while paused.",
-                )
-                st.session_state.active_lesson_objective = live_workspace.normalize_objective(edited_objective)
-            with refresh_col:
-                st.markdown("<div style='height:1.8rem'></div>", unsafe_allow_html=True)
-                if st.button(
-                    "Refresh",
-                    key="btn_refresh_lesson_context",
-                    help="Reload student notes and prior findings",
-                    use_container_width=True,
-                ):
-                    st.session_state.lesson_context_refresh_nonce = (
-                        st.session_state.get("lesson_context_refresh_nonce", 0) + 1
-                    )
-                    st.rerun()
+    with st.popover("Context", use_container_width=True):
+        student_label = identity.get("student") or "Unassigned"
+        lesson_label = identity.get("lesson_name") or "Pre-recording draft"
+        st.markdown(f"**Lesson context** — {student_label} (`{lesson_label}`)")
+        chosen_focus = st.multiselect(
+            "Focus areas",
+            list(live_workspace.FOCUS_AREA_OPTIONS),
+            default=current_focus,
+            key=focus_key,
+            on_change=on_lesson_context_changed,
+            kwargs={"focus_key": focus_key, "obj_key": obj_key},
+            help="Select one or more focus areas for this lesson.",
+        )
+        st.session_state.active_lesson_focus = live_workspace.normalize_focus_areas(chosen_focus)
 
-        focus_areas = live_workspace.normalize_focus_areas(
-            st.session_state.get("active_lesson_focus")
+        edited_objective = st.text_input(
+            "Lesson objective",
+            value=current_objective,
+            key=obj_key,
+            max_chars=live_workspace.MAX_OBJECTIVE_CHARS,
+            placeholder="e.g. Practice IELTS Part 2 fluency and past-tense accuracy",
+            on_change=on_lesson_context_changed,
+            kwargs={"focus_key": focus_key, "obj_key": obj_key},
+            help="Editable before recording, during recording, and while paused.",
         )
-        objective = live_workspace.normalize_objective(
-            st.session_state.get("active_lesson_objective")
-        )
+        st.session_state.active_lesson_objective = live_workspace.normalize_objective(edited_objective)
+
+        if st.button(
+            "Refresh notes",
+            key="btn_refresh_lesson_context",
+            help="Reload student notes and prior findings from disk",
+        ):
+            st.session_state.lesson_context_refresh_nonce = (
+                st.session_state.get("lesson_context_refresh_nonce", 0) + 1
+            )
+            st.rerun()
+
         st.markdown(
             live_workspace.render_live_context_summary_html(
                 identity=identity,
-                focus_areas=focus_areas,
-                objective=objective,
+                focus_areas=st.session_state.active_lesson_focus,
+                objective=st.session_state.active_lesson_objective,
                 student_context=student_context,
             ),
             unsafe_allow_html=True,
         )
 
-    st.markdown(
-        '<div class="live-panel-bar">'
-        '<div class="live-panel-title">Live transcript</div>'
-        '<div class="live-panel-actions">'
-        '<button type="button" id="follow-live-toggle-btn" class="live-toolbar-btn is-following" '
-        'aria-pressed="true" title="Toggle auto-scrolling with live speech">Follow live: On</button>'
-        '<button type="button" id="copy-lesson-context-btn" class="live-toolbar-btn" '
-        'title="Copy objective, focus, student context, and complete settled transcript as Markdown">'
-        'Copy lesson context</button>'
-        '</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    render_live_transcript_fragment()
 
-    st.markdown(
-        '<div class="live-panel-bar">'
-        '<div class="live-panel-title">Live AI feedback</div>'
-        '</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        live_workspace.render_live_ai_feedback_html(
-            items=st.session_state.get("live_ai_feedback_items")
-        ),
-        unsafe_allow_html=True,
-    )
+def render_compact_toolbar_header(identity, student_context, active_view):
+    """Single compact horizontal toolbar row: Student picker + Context popover + Full tools toggle."""
+    live = st.session_state.lesson_state in ("recording", "paused")
+    roster = st.session_state.student_roster
+    test_entry = next((s for s in roster if s.lower() == "test"), None)
+    if test_entry and (not roster or roster[0].lower() != "test"):
+        roster = [test_entry] + [s for s in roster if s != test_entry]
+        st.session_state.student_roster = roster
+    options = roster + [NEW_STUDENT_OPTION]
+    if "student_choice" not in st.session_state and options:
+        st.session_state.student_choice = options[0]
+
+    student_col, ctx_col, nav_col = st.columns([2.2, 1.0, 1.0])
+    with student_col:
+        choice = st.selectbox(
+            "Next recording student",
+            options,
+            key="student_choice",
+            disabled=live,
+            label_visibility="collapsed",
+            help=(
+                "Student for the next recording. Loading an older lesson keeps that lesson's own student."
+            ),
+        )
+    with ctx_col:
+        render_lesson_context_popover(identity, student_context)
+    with nav_col:
+        btn_label = "Full tools" if active_view == "Live teaching" else "← Live teaching"
+        st.button(
+            btn_label,
+            key="btn_toggle_workspace_view",
+            on_click=_toggle_workspace_view,
+            use_container_width=True,
+            help="Switch between the compact Live teaching workspace and Full tools",
+        )
+
+    if choice != NEW_STUDENT_OPTION:
+        st.session_state.student_name = choice
+        return
+
+    st.session_state.student_name = ""
+    entry_col, button_col = st.columns([3, 1])
+    with entry_col:
+        st.text_input(
+            "New student name",
+            key="student_new_name",
+            placeholder="New student name (e.g. Maria Silva)",
+            disabled=live,
+            label_visibility="collapsed",
+        )
+    with button_col:
+        st.button("Add", disabled=live, on_click=add_student_from_input, use_container_width=True)
+
+
+def render_live_teaching_workspace():
+    """Viewport-constrained Live teaching panels: Transcript (60%) + Divider + AI feedback (40%)."""
+    with st.container(key="live_transcript_panel"):
+        st.markdown(
+            '<div class="live-panel-bar">'
+            '<div class="live-panel-title">Live transcript</div>'
+            '<div class="live-panel-actions">'
+            '<button type="button" id="follow-live-toggle-btn" class="live-toolbar-btn is-following" '
+            'aria-pressed="true" title="Toggle auto-scrolling with live speech">Follow live: On</button>'
+            '<button type="button" id="copy-lesson-context-btn" class="live-toolbar-btn" '
+            'title="Copy objective, focus, student context, and complete settled transcript as Markdown">'
+            'Copy lesson context</button>'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        render_live_transcript_fragment()
+
+    with st.container(key="live_divider_host"):
+        st.markdown(live_workspace.render_live_split_divider_html(), unsafe_allow_html=True)
+
+    with st.container(key="live_feedback_panel"):
+        st.markdown(
+            '<div class="live-panel-bar">'
+            '<div class="live-panel-title">Live AI feedback</div>'
+            '<div class="live-panel-actions">'
+            '<span class="live-ai-badge">Phase 1</span>'
+            '</div>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            live_workspace.render_live_ai_feedback_html(
+                items=st.session_state.get("live_ai_feedback_items")
+            ),
+            unsafe_allow_html=True,
+        )
 
 
 def _sync_transcript_filter():
@@ -5416,31 +5897,26 @@ def render_app():
     poll_synthesis_job()
     poll_deepgram_batch_job()
     poll_full_pipeline_job()
+    apply_deferred_completed_job_if_safe()
 
-    # Keep workspace_view synced from the shared header radio without shifting tree order.
-    selected_view = st.session_state.get("workspace_view_choice", live_workspace.DEFAULT_WORKSPACE_VIEW)
-    if selected_view not in live_workspace.WORKSPACE_VIEWS:
-        selected_view = live_workspace.DEFAULT_WORKSPACE_VIEW
-    st.session_state.workspace_view = selected_view
-    if selected_view == "Full tools":
+    active_view = st.session_state.get("workspace_view", live_workspace.DEFAULT_WORKSPACE_VIEW)
+    if active_view not in live_workspace.WORKSPACE_VIEWS:
+        active_view = live_workspace.DEFAULT_WORKSPACE_VIEW
+    st.session_state.workspace_view = active_view
+    st.session_state.workspace_view_choice = active_view
+    if active_view == "Full tools":
         st.session_state.full_tools_visited = True
 
-    render_styles(hide_load_dock=(selected_view != "Full tools"))
+    identity = get_current_lesson_identity()
+    sync_lesson_context_for_identity(identity)
+    student_context = get_cached_student_context(identity)
 
-    # Fixed Slot 1: Shared header (title, view switcher, student picker)
+    is_live_view = active_view == "Live teaching"
+    render_styles(is_live_view=is_live_view, hide_load_dock=is_live_view)
+
+    # Fixed Slot 1: Compact shared toolbar (student picker, Lesson context popover, Full tools switch)
     with st.container(key="shared_header"):
-        title_col, nav_col = st.columns([1.4, 1.6])
-        with title_col:
-            st.markdown('<div class="workspace-title">Lesson Transcriber</div>', unsafe_allow_html=True)
-        with nav_col:
-            st.radio(
-                "Workspace",
-                list(live_workspace.WORKSPACE_VIEWS),
-                key="workspace_view_choice",
-                horizontal=True,
-                label_visibility="collapsed",
-            )
-        render_student_picker()
+        render_compact_toolbar_header(identity, student_context, active_view)
 
     # Fixed Slot 2: Single stable recorder outside view branches and timed fragments
     with st.container(key="recorder_host"):
@@ -5453,10 +5929,48 @@ def render_app():
         recorder_payload = parse_recorder_value(recorder_value)
         if recorder_payload:
             handle_recorder_event(recorder_payload)
+            # Re-resolve identity/context if lesson_started or lesson_ended changed state
+            identity = get_current_lesson_identity()
+            sync_lesson_context_for_identity(identity)
+            student_context = get_cached_student_context(identity)
 
-    # Fixed Slot 3: Periodic recording status bar + vault permission notice (below recorder)
+    # Fixed Slot 3: Compact recording status + always-visible context strip (in Live view) + alerts
     with st.container(key="status_host"):
         render_status_bar_fragment()
+        if is_live_view:
+            st.markdown(
+                live_workspace.render_live_context_strip_html(
+                    identity=identity,
+                    focus_areas=st.session_state.get("active_lesson_focus") or [],
+                    objective=st.session_state.get("active_lesson_objective") or "",
+                    student_context=student_context,
+                    picker_student=st.session_state.get("student_name") or "",
+                ),
+                unsafe_allow_html=True,
+            )
+        deferred = st.session_state.get("deferred_completed_job")
+        if deferred and not _is_recording_or_paused():
+            def_folder = os.path.basename(os.path.normpath(deferred.get("lesson_dir") or ""))
+            d_col1, d_col2, d_col3 = st.columns([4, 1.3, 1])
+            with d_col1:
+                st.caption(f"Background job finished for `{def_folder}` — ready to open.")
+            with d_col2:
+                if st.button("Open lesson", key="btn_open_deferred_job"):
+                    target_dir = deferred.get("lesson_dir")
+                    note = deferred.get("note") or ""
+                    kind = deferred.get("kind")
+                    st.session_state.deferred_completed_job = None
+                    if target_dir and os.path.isdir(target_dir):
+                        load_lesson_into_session(target_dir)
+                        if kind == "deepgram_batch":
+                            st.session_state.deepgram_batch_note = note
+                        elif kind == "full_pipeline":
+                            st.session_state.full_pipeline_note = note
+                    st.rerun()
+            with d_col3:
+                if st.button("Dismiss", key="btn_dismiss_deferred_job"):
+                    st.session_state.deferred_completed_job = None
+                    st.rerun()
         obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
         try:
             if os.path.exists(obsidian_dir):
@@ -5471,14 +5985,6 @@ def render_app():
                 "then restart the app."
             )
 
-    # Refresh view decision after radio widget updated
-    active_view = st.session_state.get("workspace_view_choice", live_workspace.DEFAULT_WORKSPACE_VIEW)
-    if active_view not in live_workspace.WORKSPACE_VIEWS:
-        active_view = live_workspace.DEFAULT_WORKSPACE_VIEW
-    st.session_state.workspace_view = active_view
-    if active_view == "Full tools":
-        st.session_state.full_tools_visited = True
-
     # Fixed Slot 4: Keyed load/upload dock stays mounted after first Full tools visit so
     # uploaded files, speaker checkboxes, and folder-name drafts survive view round trips.
     with st.container(key="full_tools_load_dock"):
@@ -5487,17 +5993,18 @@ def render_app():
                 "Load a past lesson",
                 expanded=st.session_state.lesson_state != "recording",
             ):
-                render_load_lesson(hidden=(active_view != "Full tools"))
+                render_load_lesson(hidden=is_live_view)
 
     # Fixed Slot 5: Active view branch
     with st.container(key="workspace_main"):
-        if active_view == "Live teaching":
+        if is_live_view:
             render_live_teaching_workspace()
         else:
             render_full_tools_workspace()
 
-    # Fixed Slot 6: Lightweight timed watcher for background jobs (replaces blocking sleep+rerun)
-    render_background_job_watcher_fragment()
+    # Fixed Slot 6: Lightweight timed watcher for background jobs (0px height in Live teaching)
+    with st.container(key="bg_watcher_host"):
+        render_background_job_watcher_fragment()
 
 
 def _should_render_page():

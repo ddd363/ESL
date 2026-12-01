@@ -13,24 +13,26 @@
         overflow-x: hidden;
       }
       #recorder {
-        padding: 2px 0 6px;
+        padding: 2px 0;
         width: 100%;
       }
       #controls {
         display: flex;
-        gap: 8px;
+        gap: 6px;
         align-items: center;
         flex-wrap: wrap;
+        min-height: 34px;
       }
       #start, #pause, #stop {
-        min-width: 120px;
-        min-height: 36px;
-        padding: 0 12px;
+        min-width: 96px;
+        min-height: 32px;
+        padding: 0 10px;
         border: 0;
         border-radius: 6px;
         cursor: pointer;
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 700;
+        white-space: nowrap;
       }
       #start {
         background: #166e55;
@@ -53,45 +55,126 @@
         cursor: not-allowed;
       }
       #start:focus-visible, #pause:focus-visible, #stop:focus-visible,
+      #micSettingsToggle:focus-visible,
       select:focus-visible, input:focus-visible {
-        outline: 3px solid #175cd3;
+        outline: 2px solid #175cd3;
         outline-offset: 2px;
       }
       #status {
         color: #384152;
-        font-size: 14px;
+        font-size: 12.5px;
         font-weight: 600;
+        white-space: nowrap;
+      }
+      #recorder.recording #status {
+        color: #0f5743;
       }
       #recorder.paused #status {
         color: #b7791f;
       }
+      #miniMeters {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: auto;
+        padding: 2px 6px;
+        border-radius: 6px;
+        background: #f2f4f7;
+        border: 1px solid #e4e7ec;
+      }
+      .mini-meter {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #475467;
+      }
+      .mini-meter-track {
+        width: 34px;
+        height: 7px;
+        border-radius: 999px;
+        background: #dde3ea;
+        overflow: hidden;
+      }
+      .mini-meter-fill {
+        height: 100%;
+        width: 4%;
+        border-radius: 999px;
+        transition: width 60ms linear;
+      }
+      .mini-meter-fill.student { background: #166e55; }
+      .mini-meter-fill.teacher { background: #175cd3; }
+      #micSettingsToggle {
+        min-height: 30px;
+        padding: 0 9px;
+        border: 1px solid #d0d5dd;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #344054;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      #micSettingsToggle:hover {
+        background: #f9fafb;
+        border-color: #98a2b3;
+        color: #101828;
+      }
+      #micSettingsToggle[aria-expanded="true"] {
+        background: #eff4ff;
+        border-color: #84adff;
+        color: #175cd3;
+      }
+      #micSettingsToggle .mic-warn-dot {
+        display: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #d97706;
+      }
+      #micSettingsToggle.has-warning .mic-warn-dot {
+        display: inline-block;
+      }
+      #fallbackMicDrawer {
+        display: none;
+        margin-top: 6px;
+        padding: 8px;
+        border: 1px solid #d8dee6;
+        border-radius: 8px;
+        background: #f8fafc;
+      }
+      #fallbackMicDrawer.open {
+        display: block;
+      }
       #deviceRow {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
         gap: 8px;
-        margin-top: 8px;
       }
       .input-party {
         display: grid;
         grid-template-columns: auto 1fr;
         align-items: center;
-        gap: 6px 8px;
+        gap: 4px 8px;
       }
       .input-party select {
-        width: min(100%, 240px);
+        width: 100%;
         max-width: 100%;
-      }
-      .input-party label[for$="Enabled"] {
-        grid-column: 1 / -1;
-        font-size: 13px;
+        min-width: 0;
+        text-overflow: ellipsis;
       }
       .loopback-toggle {
         grid-column: 1 / -1;
-        font-size: 13px;
+        font-size: 12.5px;
       }
       .mic-mode {
         grid-column: 1 / -1;
-        font-size: 12px;
+        font-size: 11.5px;
         color: #596273;
       }
       .mic-mode.loopback {
@@ -99,9 +182,9 @@
         font-weight: 600;
       }
       #waveformRow {
-        display: flex;
-        gap: 12px;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 8px;
         margin-top: 8px;
       }
       .waveform-block {
@@ -110,42 +193,72 @@
         gap: 2px;
       }
       .waveform-label {
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 700;
         color: #384152;
         text-transform: uppercase;
         letter-spacing: 0.05em;
       }
       .waveform-block canvas {
-        width: min(100%, 260px);
+        width: 100%;
+        height: 46px;
         background: #eef3f2;
         border-radius: 6px;
       }
-      #recorder:not(.recording):not(.paused) #waveformRow {
+      #deviceWarning {
+        color: #b54708;
+        background: #fffaeb;
+        border: 1px solid #fec84b;
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-weight: 600;
+        font-size: 12px;
+        margin-top: 4px;
         display: none;
       }
       #error {
-        color: #b00020;
-        margin-top: 6px;
+        color: #b42318;
+        background: #fef3f2;
+        border: 1px solid #fecdca;
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: 12px;
+        font-weight: 600;
+        margin-top: 4px;
       }
       #error:empty {
+        display: none;
         margin-top: 0;
       }
-      @media (max-width: 720px) {
+      @media (max-width: 580px) {
+        #controls { gap: 4px; }
         #start, #pause, #stop {
-          min-width: 104px;
-          min-height: 34px;
-          padding: 0 10px;
-          font-size: 13px;
+          min-width: 74px;
+          min-height: 29px;
+          padding: 0 8px;
+          font-size: 12px;
         }
-        #deviceRow {
-          grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-          gap: 6px;
-          margin-top: 6px;
+        #micSettingsToggle {
+          min-height: 28px;
+          padding: 0 7px;
+          font-size: 12px;
         }
-        .waveform-block canvas {
-          width: min(100%, 220px);
-        }
+        #status { font-size: 11.5px; }
+        .mini-meter-track { width: 24px; }
+      }
+      @media (prefers-color-scheme: dark) {
+        body { color: #f1f5f9; }
+        #status { color: #cbd5e1; }
+        #recorder.recording #status { color: #34d399; }
+        #recorder.paused #status { color: #fbbf24; }
+        #miniMeters { background: #1e293b; border-color: #334155; }
+        .mini-meter { color: #cbd5e1; }
+        .mini-meter-track { background: #334155; }
+        #micSettingsToggle { background: #1e293b; border-color: #334155; color: #f8fafc; }
+        #micSettingsToggle:hover { background: #334155; border-color: #475569; }
+        #micSettingsToggle[aria-expanded="true"] { background: #1e3a8a; border-color: #3b82f6; color: #dbeafe; }
+        #deviceWarning { background: #451a03; border-color: #b45309; color: #fde68a; }
+        #error { background: #450a0a; border-color: #991b1b; color: #fecaca; }
       }
     </style>
   </head>
@@ -155,34 +268,43 @@
         <button id="start" type="button">Start lesson</button>
         <button id="pause" type="button" aria-keyshortcuts="Space" disabled>Pause</button>
         <button id="stop" type="button" disabled>End lesson</button>
-        <span id="status" role="status" aria-live="polite">Ready to start</span>
+        <span id="status" role="status" aria-live="polite">Ready</span>
+        <div id="miniMeters" aria-label="Audio input activity">
+          <span class="mini-meter" title="Student input level">S<span class="mini-meter-track"><span id="miniBarStudent" class="mini-meter-fill student"></span></span></span>
+          <span class="mini-meter" title="Teacher input level">T<span class="mini-meter-track"><span id="miniBarTeacher" class="mini-meter-fill teacher"></span></span></span>
+        </div>
+        <button id="micSettingsToggle" type="button" aria-expanded="false" aria-controls="mic-settings-popover" title="Microphone settings and waveforms">
+          <span class="mic-warn-dot" aria-hidden="true"></span>Mics ▾
+        </button>
       </div>
-      <div id="deviceRow">
-        <div class="input-party">
-          <label for="studentMicrophone">Student microphone</label>
-          <select id="studentMicrophone"><option value="">Default microphone</option></select>
-          <label for="studentLoopback" class="loopback-toggle"><input id="studentLoopback" type="checkbox"> System audio (no echo cancellation)</label>
-          <span class="mic-mode" id="studentMode"></span>
-        </div>
-        <div class="input-party">
-          <label for="teacherMicrophone">Teacher microphone</label>
-          <select id="teacherMicrophone"><option value="">Default microphone</option></select>
-          <label for="teacherLoopback" class="loopback-toggle"><input id="teacherLoopback" type="checkbox"> System audio (no echo cancellation)</label>
-          <span class="mic-mode" id="teacherMode"></span>
-        </div>
-      </div>
-      <div id="waveformRow">
-        <div class="waveform-block">
-          <span class="waveform-label">Student</span>
-          <canvas id="waveformStudent" width="520" height="70"></canvas>
-        </div>
-        <div class="waveform-block">
-          <span class="waveform-label">Teacher</span>
-          <canvas id="waveformTeacher" width="520" height="70"></canvas>
-        </div>
-      </div>
-      <div id="deviceWarning" style="color: #b7791f; font-weight: 600; font-size: 13px; margin-top: 6px; display: none;"></div>
+      <div id="deviceWarning"></div>
       <div id="error"></div>
+      <div id="fallbackMicDrawer">
+        <div id="deviceRow">
+          <div class="input-party">
+            <label for="studentMicrophone">Student microphone</label>
+            <select id="studentMicrophone"><option value="">Default microphone</option></select>
+            <label for="studentLoopback" class="loopback-toggle"><input id="studentLoopback" type="checkbox"> System audio (no echo cancellation)</label>
+            <span class="mic-mode" id="studentMode"></span>
+          </div>
+          <div class="input-party">
+            <label for="teacherMicrophone">Teacher microphone</label>
+            <select id="teacherMicrophone"><option value="">Default microphone</option></select>
+            <label for="teacherLoopback" class="loopback-toggle"><input id="teacherLoopback" type="checkbox"> System audio (no echo cancellation)</label>
+            <span class="mic-mode" id="teacherMode"></span>
+          </div>
+        </div>
+        <div id="waveformRow">
+          <div class="waveform-block">
+            <span class="waveform-label">Student</span>
+            <canvas id="waveformStudent" width="520" height="70"></canvas>
+          </div>
+          <div class="waveform-block">
+            <span class="waveform-label">Teacher</span>
+            <canvas id="waveformTeacher" width="520" height="70"></canvas>
+          </div>
+        </div>
+      </div>
     </div>
     <script>
       const streamlitBridge = (() => {
@@ -222,6 +344,12 @@
       const recorderEl = document.getElementById("recorder");
       const statusEl = document.getElementById("status");
       const errorEl = document.getElementById("error");
+      const micSettingsToggleBtn = document.getElementById("micSettingsToggle");
+      const fallbackMicDrawer = document.getElementById("fallbackMicDrawer");
+      const miniBars = {
+        student: document.getElementById("miniBarStudent"),
+        teacher: document.getElementById("miniBarTeacher"),
+      };
       const studentMicrophoneSelect = document.getElementById("studentMicrophone");
       const teacherMicrophoneSelect = document.getElementById("teacherMicrophone");
       const studentEnabledInput = document.getElementById("studentEnabled");
@@ -237,6 +365,155 @@
         student: { label: "Student", select: studentMicrophoneSelect, preferred: [/blackhole\s*2\s*ch/i, /blackhole/i], avoid: /aggregate|multi[- ]?output/i, modeEl: document.getElementById("studentMode"), loopbackEl: document.getElementById("studentLoopback") },
         teacher: { label: "Teacher", select: teacherMicrophoneSelect, preferred: [/macbook air|built-in|internal/i], avoid: /blackhole|aggregate|multi[- ]?output/i, modeEl: document.getElementById("teacherMode"), loopbackEl: document.getElementById("teacherLoopback") },
       };
+
+      let parentMicPopover = null;
+      let parentMicWarningEl = null;
+      let micPopoverOpen = false;
+
+      function positionParentMicPopover() {
+        if (!parentMicPopover || !micPopoverOpen) return;
+        try {
+          const win = window.parent;
+          const frame = window.frameElement;
+          const vw = win.innerWidth || 800;
+          const vh = win.innerHeight || 600;
+          const popWidth = Math.min(540, Math.max(260, vw - 16));
+          let top = 84;
+          let left = Math.max(8, (vw - popWidth) / 2);
+          if (frame) {
+            const r = frame.getBoundingClientRect();
+            top = Math.min(Math.max(8, r.bottom + 4), Math.max(8, vh - 180));
+            left = Math.max(8, Math.min(r.right - popWidth, vw - popWidth - 8));
+            if (left < 8) left = Math.max(8, Math.min(r.left, vw - popWidth - 8));
+          }
+          const maxHeight = Math.max(160, vh - top - 12);
+          parentMicPopover.style.width = `${Math.round(popWidth)}px`;
+          parentMicPopover.style.top = `${Math.round(top)}px`;
+          parentMicPopover.style.left = `${Math.round(left)}px`;
+          parentMicPopover.style.maxHeight = `${Math.round(maxHeight)}px`;
+        } catch (e) {}
+      }
+
+      function setMicPopoverOpen(open) {
+        micPopoverOpen = Boolean(open);
+        if (micSettingsToggleBtn) {
+          micSettingsToggleBtn.setAttribute("aria-expanded", micPopoverOpen ? "true" : "false");
+        }
+        if (parentMicPopover) {
+          parentMicPopover.hidden = !micPopoverOpen;
+          parentMicPopover.classList.toggle("open", micPopoverOpen);
+          if (micPopoverOpen) {
+            positionParentMicPopover();
+            paintWaveforms();
+          }
+        } else if (fallbackMicDrawer) {
+          fallbackMicDrawer.classList.toggle("open", micPopoverOpen);
+          requestAnimationFrame(() => updateFrameHeight(true));
+        }
+      }
+
+      function mountParentMicPopover() {
+        try {
+          const win = window.parent;
+          if (!win || !win.document || !win.document.body) return;
+          const doc = win.document;
+
+          const existing = doc.getElementById("mic-settings-popover");
+          if (existing) {
+            existing.remove();
+          }
+          const pop = doc.createElement("div");
+          pop.id = "mic-settings-popover";
+          pop.className = "mic-settings-popover";
+          pop.setAttribute("role", "dialog");
+          pop.setAttribute("aria-label", "Microphone settings");
+          pop.hidden = true;
+          pop.innerHTML = `
+            <div class="mic-popover-header">
+              <span class="mic-popover-title">Microphone settings</span>
+              <button type="button" id="mic-settings-close-btn" class="mic-popover-close" aria-label="Close microphone settings">✕ Close</button>
+            </div>
+            <div class="mic-popover-body">
+              <div id="parentMicWarning" class="mic-popover-warning" style="display:none;"></div>
+              <div class="mic-popover-grid">
+                <div class="mic-party-card">
+                  <label class="mic-party-label" for="parentStudentMic">Student microphone</label>
+                  <select id="parentStudentMic" class="mic-select"><option value="">Default microphone</option></select>
+                  <label class="mic-loopback-label" for="parentStudentLoopback"><input id="parentStudentLoopback" type="checkbox"> System audio (no echo cancellation)</label>
+                  <span id="parentStudentMode" class="mic-mode-hint"></span>
+                </div>
+                <div class="mic-party-card">
+                  <label class="mic-party-label" for="parentTeacherMic">Teacher microphone</label>
+                  <select id="parentTeacherMic" class="mic-select"><option value="">Default microphone</option></select>
+                  <label class="mic-loopback-label" for="parentTeacherLoopback"><input id="parentTeacherLoopback" type="checkbox"> System audio (no echo cancellation)</label>
+                  <span id="parentTeacherMode" class="mic-mode-hint"></span>
+                </div>
+              </div>
+              <div class="mic-waveforms-grid">
+                <div class="mic-wave-card">
+                  <span class="mic-wave-label">Student input waveform</span>
+                  <canvas id="parentWaveformStudent" width="520" height="64"></canvas>
+                </div>
+                <div class="mic-wave-card">
+                  <span class="mic-wave-label">Teacher input waveform</span>
+                  <canvas id="parentWaveformTeacher" width="520" height="64"></canvas>
+                </div>
+              </div>
+            </div>
+          `;
+          doc.body.appendChild(pop);
+
+          parentMicPopover = pop;
+          parentMicWarningEl = pop.querySelector("#parentMicWarning");
+          sources.student.select = pop.querySelector("#parentStudentMic");
+          sources.student.loopbackEl = pop.querySelector("#parentStudentLoopback");
+          sources.student.modeEl = pop.querySelector("#parentStudentMode");
+          sources.teacher.select = pop.querySelector("#parentTeacherMic");
+          sources.teacher.loopbackEl = pop.querySelector("#parentTeacherLoopback");
+          sources.teacher.modeEl = pop.querySelector("#parentTeacherMode");
+          waveforms.student = pop.querySelector("#parentWaveformStudent").getContext("2d");
+          waveforms.teacher = pop.querySelector("#parentWaveformTeacher").getContext("2d");
+
+          const closeBtn = pop.querySelector("#mic-settings-close-btn");
+          if (closeBtn) {
+            closeBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              setMicPopoverOpen(false);
+            });
+          }
+
+          if (!win.__micPopoverListenersBound) {
+            win.__micPopoverListenersBound = true;
+            win.addEventListener("resize", () => {
+              if (win.__repositionMicPopover) win.__repositionMicPopover();
+            });
+            doc.addEventListener("keydown", (e) => {
+              if (e.key === "Escape" && win.__closeMicPopover) {
+                win.__closeMicPopover();
+              }
+            });
+            doc.addEventListener("mousedown", (e) => {
+              const p = doc.getElementById("mic-settings-popover");
+              if (!p || p.hidden) return;
+              if (p.contains(e.target)) return;
+              if (win.__closeMicPopover) win.__closeMicPopover();
+            });
+          }
+          win.__repositionMicPopover = positionParentMicPopover;
+          win.__closeMicPopover = () => setMicPopoverOpen(false);
+        } catch (e) {
+          parentMicPopover = null;
+        }
+      }
+
+      mountParentMicPopover();
+
+      if (micSettingsToggleBtn) {
+        micSettingsToggleBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          setMicPopoverOpen(!micPopoverOpen);
+        });
+      }
       // Virtual/loopback inputs carry system audio rather than room sound.
       // Chrome's echo canceller subtracts the browser's OWN playback from the
       // capture, which silences anything played in this browser and routed back
@@ -371,9 +648,9 @@
       function updateTimerStatus() {
         const elapsed = Math.max(0, Math.floor(currentActiveMs() / 1000));
         if (lessonState === "recording") {
-          setStatus(`Recording lesson... ${formatElapsed(elapsed)}`);
+          setStatus(`Rec ${formatElapsed(elapsed)}`);
         } else if (lessonState === "paused") {
-          setStatus(`Paused at ${formatElapsed(elapsed)}`);
+          setStatus(`Paused ${formatElapsed(elapsed)}`);
         }
       }
 
@@ -390,9 +667,12 @@
       }
 
       function clearWaveform() {
-        for (const waveCtx of Object.values(waveforms)) {
+        for (const [sourceName, waveCtx] of Object.entries(waveforms)) {
           waveCtx.fillStyle = "#f6f7f8";
           waveCtx.fillRect(0, 0, waveCtx.canvas.width, waveCtx.canvas.height);
+          if (miniBars[sourceName]) {
+            miniBars[sourceName].style.width = "4%";
+          }
         }
       }
 
@@ -488,15 +768,22 @@
         const studentId = sources.student.selectedDeviceId;
         const teacherId = sources.teacher.selectedDeviceId;
         const warningEl = document.getElementById("deviceWarning");
-        if (!warningEl) return;
-        if (studentId && teacherId && studentId === teacherId) {
-          warningEl.style.display = "block";
-          warningEl.textContent = "⚠️ Warning: Student and Teacher are assigned to the same audio device. Choose separate devices to prevent audio crossover.";
-        } else {
-          warningEl.style.display = "none";
-          warningEl.textContent = "";
+        const hasConflict = Boolean(studentId && teacherId && studentId === teacherId);
+        const msg = hasConflict
+          ? "⚠️ Student and Teacher share the same audio device. Open Mics to choose separate inputs."
+          : "";
+        if (warningEl) {
+          warningEl.style.display = hasConflict ? "block" : "none";
+          warningEl.textContent = msg;
         }
-        requestAnimationFrame(updateFrameHeight);
+        if (parentMicWarningEl) {
+          parentMicWarningEl.style.display = hasConflict ? "block" : "none";
+          parentMicWarningEl.textContent = msg;
+        }
+        if (micSettingsToggleBtn) {
+          micSettingsToggleBtn.classList.toggle("has-warning", hasConflict || Boolean(errorEl && errorEl.textContent.trim()));
+        }
+        requestAnimationFrame(() => updateFrameHeight(true));
       }
 
       function setMicOptions(source, devices) {
@@ -703,6 +990,9 @@
           waveCtx.stroke();
 
           if (!source.analyser || !source.ready) {
+            if (miniBars[sourceName]) {
+              miniBars[sourceName].style.width = "4%";
+            }
             continue;
           }
           // Float, not byte: getByteTimeDomainData quantises to 8 bits, so the
@@ -739,9 +1029,16 @@
           // second or two defines full height.
           source.waveReference = Math.max(framePeak, (source.waveReference || 0) * WAVE_REF_DECAY);
           if (framePeak < WAVE_SILENCE) {
+            if (miniBars[sourceName]) {
+              miniBars[sourceName].style.width = "6%";
+            }
             continue;  // nothing coming through; the baseline already says so
           }
           const reference = Math.max(source.waveReference, WAVE_MIN_REF);
+          const miniPct = Math.max(10, Math.round(waveAmplitude(framePeak, reference) * 100));
+          if (miniBars[sourceName]) {
+            miniBars[sourceName].style.width = `${miniPct}%`;
+          }
           const heights = peaks.map((peak) => waveAmplitude(peak, reference) * maxAmp);
 
           const columnX = (c) => c * WAVE_COLUMN_PX + WAVE_COLUMN_PX / 2;
@@ -1308,13 +1605,13 @@
       navigator.mediaDevices?.addEventListener?.("devicechange", refreshMicrophones);
       function measureRecorderHeight() {
         if (!recorderEl) {
-          return 160;
+          return 42;
         }
         // Measure the recorder container itself rather than documentElement.scrollHeight
-        // so the iframe shrinks cleanly when waveforms or warnings disappear.
+        // so the iframe stays compact and shrinks cleanly when warnings clear.
         const rectHeight = recorderEl.getBoundingClientRect().height || 0;
         const offsetHeight = recorderEl.offsetHeight || 0;
-        return Math.max(48, Math.ceil(Math.max(rectHeight, offsetHeight)) + 4);
+        return Math.max(34, Math.ceil(Math.max(rectHeight, offsetHeight)) + 2);
       }
 
       let lastReportedFrameHeight = 0;
@@ -1657,24 +1954,137 @@
         }
       }
 
-      // Live workspace scroll-follow and independent panel preservation on parent document
+      // Live workspace scroll-follow, anchored restoration, resize observer, and adjustable split divider
       function setupParentWorkspaceHelpers() {
         try {
           const win = window.parent;
           if (!win || !win.document) return;
           const doc = win.document;
 
+          let savedRatio = 0.60;
+          try {
+            const raw = win.localStorage.getItem("esl_live_split_ratio");
+            const parsed = raw ? parseFloat(raw) : NaN;
+            if (Number.isFinite(parsed) && parsed >= 0.25 && parsed <= 0.80) {
+              savedRatio = parsed;
+            }
+          } catch (e) {}
+
           const state = win.__liveWorkspaceState || {
             followLive: true,
             savedScrollTop: 0,
             lastAppliedScrollTop: -1,
+            anchorTurnIdx: null,
+            anchorOffsetPx: 0,
             feedbackScrollTop: 0,
             lessonKey: "",
             lastPaneEl: null,
             lastPaneSig: "",
             lastFbEl: null,
+            splitRatio: savedRatio,
+            draggingDivider: false,
           };
+          if (!Number.isFinite(state.splitRatio)) {
+            state.splitRatio = savedRatio;
+          }
           win.__liveWorkspaceState = state;
+
+          function clampSplitRatio(ratio) {
+            let minR = 0.28;
+            let maxR = 0.78;
+            const main = doc.querySelector(".st-key-workspace_main");
+            if (main) {
+              const totalH = main.getBoundingClientRect().height || 0;
+              if (totalH > 220) {
+                const minTopPx = totalH < 360 ? 115 : 135;
+                const minBotPx = totalH < 360 ? 92 : 110;
+                minR = Math.max(0.25, Math.min(0.55, minTopPx / totalH));
+                maxR = Math.min(0.80, Math.max(0.45, 1 - (minBotPx / totalH)));
+                if (minR > maxR) {
+                  minR = 0.55;
+                  maxR = 0.65;
+                }
+              }
+            }
+            return Math.max(minR, Math.min(maxR, ratio));
+          }
+
+          function applySplitRatio(ratio, persist = false) {
+            const effective = clampSplitRatio(ratio);
+            if (persist) {
+              state.splitRatio = Math.max(0.25, Math.min(0.80, ratio));
+              try {
+                win.localStorage.setItem("esl_live_split_ratio", state.splitRatio.toFixed(3));
+              } catch (e) {}
+            }
+            const main = doc.querySelector(".st-key-workspace_main");
+            if (main) {
+              const topWeight = Math.round(effective * 1000);
+              const botWeight = Math.max(100, 1000 - topWeight);
+              const curTop = main.style.getPropertyValue("--live-split-top");
+              if (curTop !== String(topWeight)) {
+                main.style.setProperty("--live-split-top", String(topWeight));
+                main.style.setProperty("--live-split-bottom", String(botWeight));
+              }
+            }
+            const divider = doc.getElementById("live-split-divider");
+            if (divider) {
+              const pct = Math.round(effective * 100);
+              if (divider.getAttribute("aria-valuenow") !== String(pct)) {
+                divider.setAttribute("aria-valuenow", String(pct));
+              }
+            }
+            const resetBtn = doc.getElementById("live-split-reset-btn");
+            if (resetBtn) {
+              const isDefault = Math.abs(state.splitRatio - 0.60) < 0.015;
+              const nextHidden = isDefault;
+              if (resetBtn.hidden !== nextHidden) {
+                resetBtn.hidden = nextHidden;
+              }
+            }
+          }
+
+          function captureTranscriptAnchor(pane) {
+            if (!pane) return;
+            const paneRect = pane.getBoundingClientRect();
+            const turns = pane.querySelectorAll(".live-turn[data-turn-idx]");
+            for (let i = 0; i < turns.length; i += 1) {
+              const r = turns[i].getBoundingClientRect();
+              if (r.bottom >= paneRect.top + 2) {
+                state.anchorTurnIdx = turns[i].getAttribute("data-turn-idx");
+                state.anchorOffsetPx = r.top - paneRect.top;
+                return;
+              }
+            }
+            state.anchorTurnIdx = null;
+            state.anchorOffsetPx = 0;
+          }
+
+          function restoreTranscriptPosition(pane) {
+            if (!pane) return;
+            const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+            if (state.followLive) {
+              state.lastAppliedScrollTop = maxScroll;
+              pane.scrollTop = maxScroll;
+              state.savedScrollTop = pane.scrollTop;
+              state.lastAppliedScrollTop = pane.scrollTop;
+              return;
+            }
+            let target = Math.min(state.savedScrollTop, maxScroll);
+            if (state.anchorTurnIdx !== null && state.anchorTurnIdx !== "") {
+              const anchorEl = pane.querySelector(`.live-turn[data-turn-idx="${state.anchorTurnIdx}"]`);
+              if (anchorEl) {
+                const paneRect = pane.getBoundingClientRect();
+                const elRect = anchorEl.getBoundingClientRect();
+                const delta = (elRect.top - paneRect.top) - (state.anchorOffsetPx || 0);
+                target = Math.max(0, Math.min(maxScroll, pane.scrollTop + delta));
+              }
+            }
+            state.lastAppliedScrollTop = target;
+            pane.scrollTop = target;
+            state.savedScrollTop = pane.scrollTop;
+            state.lastAppliedScrollTop = pane.scrollTop;
+          }
 
           function syncFollowButton() {
             const btn = doc.getElementById("follow-live-toggle-btn");
@@ -1695,18 +2105,50 @@
             }
           }
 
+          let paneResizeObserver = win.__livePaneResizeObserver || null;
+          function observePanes(pane, fbPane) {
+            if (typeof win.ResizeObserver === "undefined") return;
+            if (!paneResizeObserver) {
+              paneResizeObserver = new win.ResizeObserver(() => {
+                const p = doc.getElementById("live-transcript-pane");
+                if (p) {
+                  restoreTranscriptPosition(p);
+                }
+                const fb = doc.getElementById("live-feedback-pane");
+                if (fb && state.feedbackScrollTop > 0) {
+                  const fbMax = Math.max(0, fb.scrollHeight - fb.clientHeight);
+                  if (Math.abs(fb.scrollTop - Math.min(state.feedbackScrollTop, fbMax)) > 4) {
+                    fb.scrollTop = Math.min(state.feedbackScrollTop, fbMax);
+                  }
+                }
+              });
+              win.__livePaneResizeObserver = paneResizeObserver;
+            }
+            if (pane && !pane.__resizeObserved) {
+              pane.__resizeObserved = true;
+              paneResizeObserver.observe(pane);
+            }
+            if (fbPane && !fbPane.__resizeObserved) {
+              fbPane.__resizeObserved = true;
+              paneResizeObserver.observe(fbPane);
+            }
+          }
+
           function applyScrollState(force = false) {
+            applySplitRatio(state.splitRatio, false);
             const pane = doc.getElementById("live-transcript-pane");
             if (pane) {
               const key = pane.getAttribute("data-lesson-key") || "";
               const turnCount = pane.getAttribute("data-turn-count") || "";
-              const sig = `${key}|${turnCount}|${pane.scrollHeight}`;
+              const sig = `${key}|${turnCount}|${pane.scrollHeight}|${pane.clientHeight}`;
               const paneChanged = force || pane !== state.lastPaneEl || sig !== state.lastPaneSig;
 
               if (key && state.lessonKey && key !== state.lessonKey) {
                 state.followLive = true;
                 state.savedScrollTop = 0;
                 state.lastAppliedScrollTop = -1;
+                state.anchorTurnIdx = null;
+                state.anchorOffsetPx = 0;
               }
               if (key) {
                 state.lessonKey = key;
@@ -1715,18 +2157,7 @@
               if (paneChanged) {
                 state.lastPaneEl = pane;
                 state.lastPaneSig = sig;
-                const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
-                if (state.followLive) {
-                  state.lastAppliedScrollTop = maxScroll;
-                  pane.scrollTop = maxScroll;
-                  state.savedScrollTop = pane.scrollTop;
-                  state.lastAppliedScrollTop = pane.scrollTop;
-                } else {
-                  const target = Math.min(state.savedScrollTop, maxScroll);
-                  state.lastAppliedScrollTop = target;
-                  pane.scrollTop = target;
-                  state.lastAppliedScrollTop = pane.scrollTop;
-                }
+                restoreTranscriptPosition(pane);
               }
             } else {
               state.lastPaneEl = null;
@@ -1745,6 +2176,7 @@
             } else {
               state.lastFbEl = null;
             }
+            observePanes(pane, fbPane);
             syncFollowButton();
           }
 
@@ -1767,6 +2199,9 @@
                   state.followLive = false;
                   syncFollowButton();
                 }
+                if (!state.followLive) {
+                  captureTranscriptAnchor(target);
+                }
                 state.lastAppliedScrollTop = -1;
               } else if (target.id === "live-feedback-pane") {
                 state.feedbackScrollTop = target.scrollTop;
@@ -1774,6 +2209,14 @@
             }, true);
 
             doc.addEventListener("click", (e) => {
+              const resetBtn = e.target && e.target.closest ? e.target.closest("#live-split-reset-btn") : null;
+              if (resetBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                applySplitRatio(0.60, true);
+                applyScrollState(true);
+                return;
+              }
               const btn = e.target && e.target.closest ? e.target.closest("#follow-live-toggle-btn") : null;
               if (!btn) return;
               e.preventDefault();
@@ -1782,11 +2225,84 @@
                 const pane = doc.getElementById("live-transcript-pane");
                 if (pane) {
                   state.savedScrollTop = pane.scrollTop;
+                  captureTranscriptAnchor(pane);
                 }
+              } else {
+                state.anchorTurnIdx = null;
+                state.anchorOffsetPx = 0;
               }
               syncFollowButton();
               if (state.followLive) {
                 applyScrollState(true);
+              }
+            });
+
+            doc.addEventListener("dblclick", (e) => {
+              const divider = e.target && e.target.closest ? e.target.closest("#live-split-divider") : null;
+              if (!divider) return;
+              e.preventDefault();
+              applySplitRatio(0.60, true);
+              applyScrollState(true);
+            });
+
+            doc.addEventListener("pointerdown", (e) => {
+              const divider = e.target && e.target.closest ? e.target.closest("#live-split-divider") : null;
+              if (!divider) return;
+              if (e.target.closest && e.target.closest("#live-split-reset-btn")) return;
+              e.preventDefault();
+              state.draggingDivider = true;
+              divider.classList.add("dragging");
+              doc.body.style.userSelect = "none";
+              doc.body.style.cursor = "row-resize";
+            });
+
+            win.addEventListener("pointermove", (e) => {
+              if (!state.draggingDivider) return;
+              const main = doc.querySelector(".st-key-workspace_main");
+              if (!main) return;
+              const rect = main.getBoundingClientRect();
+              if (rect.height <= 0) return;
+              const rawRatio = (e.clientY - rect.top) / rect.height;
+              applySplitRatio(rawRatio, true);
+            });
+
+            const stopDividerDrag = () => {
+              if (!state.draggingDivider) return;
+              state.draggingDivider = false;
+              const divider = doc.getElementById("live-split-divider");
+              if (divider) divider.classList.remove("dragging");
+              doc.body.style.userSelect = "";
+              doc.body.style.cursor = "";
+              applyScrollState(true);
+            };
+            win.addEventListener("pointerup", stopDividerDrag);
+            win.addEventListener("pointercancel", stopDividerDrag);
+
+            doc.addEventListener("keydown", (e) => {
+              const divider = doc.activeElement && doc.activeElement.id === "live-split-divider"
+                ? doc.activeElement
+                : null;
+              if (!divider) return;
+              let nextRatio = null;
+              if (e.key === "ArrowUp") nextRatio = state.splitRatio - 0.05;
+              else if (e.key === "ArrowDown") nextRatio = state.splitRatio + 0.05;
+              else if (e.key === "PageUp") nextRatio = state.splitRatio - 0.10;
+              else if (e.key === "PageDown") nextRatio = state.splitRatio + 0.10;
+              else if (e.key === "Home") nextRatio = 0.25;
+              else if (e.key === "End") nextRatio = 0.80;
+              else if (e.key === "0" || e.key === "Enter") nextRatio = 0.60;
+              if (nextRatio !== null) {
+                e.preventDefault();
+                applySplitRatio(nextRatio, true);
+                applyScrollState(true);
+              }
+            });
+
+            win.addEventListener("resize", () => {
+              applySplitRatio(state.splitRatio, false);
+              const pane = doc.getElementById("live-transcript-pane");
+              if (pane) {
+                restoreTranscriptPosition(pane);
               }
             });
 
@@ -1810,11 +2326,12 @@
                 return;
               }
               const sig = pane
-                ? `${pane.getAttribute("data-lesson-key") || ""}|${pane.getAttribute("data-turn-count") || ""}|${pane.scrollHeight}`
+                ? `${pane.getAttribute("data-lesson-key") || ""}|${pane.getAttribute("data-turn-count") || ""}|${pane.scrollHeight}|${pane.clientHeight}`
                 : "";
               if (pane !== state.lastPaneEl || sig !== state.lastPaneSig || fbPane !== state.lastFbEl) {
                 scheduleApply();
               } else {
+                applySplitRatio(state.splitRatio, false);
                 syncFollowButton();
               }
             });
@@ -1830,7 +2347,7 @@
       streamlitBridge.setComponentReady();
       updateFrameHeight(true);
       emitEvent("component_ready");
-      setStatus("Ready to start");
+      setStatus("Ready");
       setUiState();
       clearWaveform();
       refreshMicrophones();

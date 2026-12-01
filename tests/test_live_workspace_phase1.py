@@ -457,6 +457,111 @@ class BackgroundJobPollingTests(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_completed_legacy_jobs_defer_reopen_during_active_or_paused_recording(self):
+        root = tempfile.mkdtemp(prefix="esl_phase1_defer_")
+        try:
+            active_dir = os.path.join(root, "live_alice")
+            past_dir = os.path.join(root, "past_bob")
+            os.makedirs(active_dir, exist_ok=True)
+            os.makedirs(past_dir, exist_ok=True)
+            lesson_library.write_lesson_meta(past_dir, student="Bob", recorded="2026-11-28 10:00")
+            with open(os.path.join(past_dir, "words.json"), "w", encoding="utf-8") as f:
+                json.dump({"version": 2, "words": [{"source": "student", "word": "Done.", "start": 0.0, "end": 0.5}]}, f)
+
+            dg_future = concurrent.futures.Future()
+            dg_future.set_result({"ok": True, "lesson_dir": past_dir, "counts": {"student": 1}})
+            fp_future = concurrent.futures.Future()
+            fp_future.set_result({"ok": True, "lesson_dir": past_dir, "counts": {"student": 1}})
+
+            fake_state = FakeSessionState(
+                lesson_state="recording",
+                lesson_dir=active_dir,
+                lesson_loaded=False,
+                deepgram_batch_future=dg_future,
+                deepgram_batch_error="",
+                deepgram_batch_note="",
+                full_pipeline_future=fp_future,
+                full_pipeline_error="",
+                full_pipeline_note="",
+                deferred_completed_job=None,
+                deepgram_streamers={},
+                gladia_streamers={},
+                assemblyai_streamers={},
+                lesson_recorders={},
+                live_feedback={},
+                live_feedback_futures={},
+                live_feedback_windows=[],
+                live_feedback_was_on=False,
+                live_feedback_calls=0,
+                live_feedback_errors=0,
+                deepseek_utterances={},
+                deepseek_utterance_futures={},
+            )
+            fake_st = type("FakeSt", (), {"session_state": fake_state})()
+            with patch.object(app, "st", fake_st), \
+                 patch.object(live_runtime, "get_active_session", return_value=None), \
+                 patch.object(app, "load_lesson_into_session") as mock_load:
+                # 1. Recording active: Deepgram batch must defer, NOT hijack lesson or kill streams
+                app.poll_deepgram_batch_job()
+                mock_load.assert_not_called()
+                self.assertEqual(fake_state.lesson_dir, active_dir)
+                self.assertEqual(fake_state.lesson_state, "recording")
+                self.assertEqual(fake_state.deferred_completed_job["lesson_dir"], past_dir)
+
+                # 2. Paused: Full pipeline must also defer
+                fake_state.lesson_state = "paused"
+                app.poll_full_pipeline_job()
+                mock_load.assert_not_called()
+                self.assertEqual(fake_state.deferred_completed_job["kind"], "full_pipeline")
+                self.assertIn("deferred", fake_state.full_pipeline_note.lower())
+
+                # 3. Still unsafe while ended with active_dir open (don't clobber just-ended lesson)
+                fake_state.lesson_state = "ended"
+                self.assertFalse(app.apply_deferred_completed_job_if_safe())
+                mock_load.assert_not_called()
+
+                # 4. Safe once idle with no lesson open: auto-reopens deferred lesson
+                fake_state.lesson_state = "idle"
+                fake_state.lesson_dir = None
+                self.assertTrue(app.apply_deferred_completed_job_if_safe())
+                mock_load.assert_called_once_with(past_dir)
+                self.assertIsNone(fake_state.deferred_completed_job)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_compact_context_strip_and_split_divider_markup(self):
+        identity = {
+            "lesson_key": "lesson:alice",
+            "lesson_name": "alice_20261201_080000",
+            "student": "Alice",
+            "is_draft": False,
+        }
+        ctx = {
+            "student": "Alice",
+            "note_label": "Student profile",
+            "note_text": "ALICE_NOTE_TOKEN_7721 <tag>",
+            "previous_lessons": ["- 2026-11-15 10:00: past tense (2)"],
+        }
+        strip_html = live_workspace.render_live_context_strip_html(
+            identity=identity,
+            focus_areas=["IELTS", "Technical English"],
+            objective="Practice clear transitions",
+            student_context=ctx,
+            picker_student="Bob",
+        )
+        self.assertIn("Alice", strip_html)
+        self.assertIn("Next rec: Bob", strip_html)
+        self.assertIn("IELTS, Technical English", strip_html)
+        self.assertIn("Practice clear transitions", strip_html)
+        self.assertIn("ALICE_NOTE_TOKEN_7721 &lt;tag&gt;", strip_html)
+        self.assertIn("past tense (2)", strip_html)
+
+        divider_html = live_workspace.render_live_split_divider_html()
+        self.assertIn('id="live-split-divider"', divider_html)
+        self.assertIn('role="separator"', divider_html)
+        self.assertIn('aria-orientation="horizontal"', divider_html)
+        self.assertIn('id="live-split-reset-btn"', divider_html)
+
 
 class AppTestRoundTripTests(unittest.TestCase):
     def test_view_round_trip_preserves_full_tools_state_and_triggers_no_model_calls(self):
@@ -507,39 +612,40 @@ class AppTestRoundTripTests(unittest.TestCase):
                 self.assertEqual(at.session_state["workspace_view"], "Live teaching")
                 self.assertFalse(at.session_state["full_tools_visited"])
 
-                # Switch to Full tools
-                at.radio(key="workspace_view_choice").set_value("Full tools").run()
+                # Switch to Full tools (one click)
+                at.button(key="btn_toggle_workspace_view").click().run()
                 self.assertFalse(at.exception, str(at.exception))
                 self.assertEqual(at.session_state["workspace_view"], "Full tools")
                 self.assertTrue(at.session_state["full_tools_visited"])
 
-                # Modify speaker filter, folder-name draft, and prompt in Full tools
+                # Modify speaker filter and folder-name draft in Full tools
                 at.radio(key="transcript_filter").set_value("Student only").run()
                 at.text_input(key="lesson_upload_name").set_value("alice custom draft").run()
                 self.assertEqual(at.session_state["transcript_filter"], "Student only")
                 self.assertEqual(at.session_state["lesson_upload_name"], "alice custom draft")
 
                 # Switch back to Live teaching
-                at.radio(key="workspace_view_choice").set_value("Live teaching").run()
+                at.button(key="btn_toggle_workspace_view").click().run()
                 self.assertFalse(at.exception, str(at.exception))
                 self.assertEqual(at.session_state["workspace_view"], "Live teaching")
                 # Upload dock remains mounted so lesson_upload_name is still preserved
                 self.assertEqual(at.session_state["lesson_upload_name"], "alice custom draft")
 
                 # Switch back to Full tools and confirm state persisted across round trip
-                at.radio(key="workspace_view_choice").set_value("Full tools").run()
+                at.button(key="btn_toggle_workspace_view").click().run()
                 self.assertFalse(at.exception, str(at.exception))
                 self.assertEqual(at.session_state["transcript_filter"], "Student only")
                 self.assertEqual(at.session_state["lesson_upload_name"], "alice custom draft")
                 self.assertEqual(at.session_state["live_feedback_calls"], 0)
 
                 # Load Alice's lesson from Full tools while picker student is Test (different student)
-                at.button[0].click().run()
+                load_btn = next(b for b in at.button if b.label == "Load lesson")
+                load_btn.click().run()
                 self.assertFalse(at.exception, str(at.exception))
                 self.assertTrue(at.session_state["lesson_loaded"])
 
                 # Switch back to Live teaching and verify Alice's lesson context is bound & isolated
-                at.radio(key="workspace_view_choice").set_value("Live teaching").run()
+                at.button(key="btn_toggle_workspace_view").click().run()
                 self.assertFalse(at.exception, str(at.exception))
                 self.assertEqual(
                     at.session_state["active_lesson_focus"],
@@ -549,7 +655,7 @@ class AppTestRoundTripTests(unittest.TestCase):
                     at.session_state["active_lesson_objective"],
                     "Practice structured answers",
                 )
-                # Edit objective and focus in Live teaching and confirm persistence to lesson.json
+                # Edit objective and focus inside the Context popover and confirm persistence to lesson.json
                 alice_identity = live_workspace.resolve_lesson_identity(
                     lesson_dir=lesson_dir, lesson_state="ended", lesson_loaded=True
                 )
