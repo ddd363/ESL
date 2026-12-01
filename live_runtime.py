@@ -38,6 +38,7 @@ _load_env_files()
 import collections
 import concurrent.futures
 import http.server
+import hmac
 import json
 import re
 import threading
@@ -48,6 +49,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import lesson_audio
 import lesson_library
+import teaching_transcript
 from deepgram_stream import DeepgramStreamingClient
 from gladia_stream import GladiaStreamingClient
 from assemblyai_stream import AssemblyAIStreamingClient
@@ -250,6 +252,7 @@ class ActiveLessonSession:
 class ProviderManager:
     def __init__(self):
         self.lock = threading.RLock()
+        self.generation = 0
         self.deepgram_streamers: Dict[str, DeepgramStreamingClient] = {}
         self.gladia_streamers: Dict[str, GladiaStreamingClient] = {}
         self.assemblyai_streamers: Dict[str, AssemblyAIStreamingClient] = {}
@@ -290,6 +293,8 @@ class ProviderManager:
             return
 
         with self.lock:
+            if session is not get_active_session() or session.state != "recording":
+                return
             # 1. Deepgram watchdog
             dg_key = os.environ.get("DEEPGRAM_API_KEY")
             if dg_key:
@@ -351,6 +356,7 @@ class ProviderManager:
 
     def _retire_deepgram_streamer(self, source: str, streamer: DeepgramStreamingClient):
         with self.lock:
+            generation = self.generation
             snap = streamer.snapshot()
             offset = self.deepgram_offsets.get(source, 0.0)
             initial_count = len(snap.get("final_words", []))
@@ -373,6 +379,8 @@ class ProviderManager:
                 pass
             final_snap = streamer.snapshot()
             with self.lock:
+                if generation != self.generation:
+                    return
                 offset = self.deepgram_offsets.get(source, 0.0)
                 new_words = final_snap.get("final_words", [])[initial_count:]
                 for w in new_words:
@@ -394,6 +402,7 @@ class ProviderManager:
 
     def _retire_gladia_streamer(self, source: str, streamer: GladiaStreamingClient):
         with self.lock:
+            generation = self.generation
             snap = streamer.snapshot()
             offset = self.gladia_offsets.get(source, 0.0)
             initial_count = len(snap.get("final_words", []))
@@ -416,6 +425,8 @@ class ProviderManager:
                 pass
             final_snap = streamer.snapshot()
             with self.lock:
+                if generation != self.generation:
+                    return
                 offset = self.gladia_offsets.get(source, 0.0)
                 new_words = final_snap.get("final_words", [])[initial_count:]
                 for w in new_words:
@@ -436,6 +447,7 @@ class ProviderManager:
 
     def _retire_assemblyai_streamer(self, source: str, streamer: AssemblyAIStreamingClient):
         with self.lock:
+            generation = self.generation
             snap = streamer.snapshot()
             offset = self.assemblyai_offsets.get(source, 0.0)
             initial_count = len(snap.get("final_words", []))
@@ -458,6 +470,8 @@ class ProviderManager:
                 pass
             final_snap = streamer.snapshot()
             with self.lock:
+                if generation != self.generation:
+                    return
                 offset = self.assemblyai_offsets.get(source, 0.0)
                 new_words = final_snap.get("final_words", [])[initial_count:]
                 for w in new_words:
@@ -628,6 +642,7 @@ class ProviderManager:
     def reset(self):
         with self.lock:
             self.stop_all()
+            self.generation += 1
             self.deepgram_offsets.clear()
             self.gladia_offsets.clear()
             self.assemblyai_offsets.clear()
@@ -642,6 +657,7 @@ class ProviderManager:
 # Global Session & Provider State
 # ---------------------------------------------------------------------------
 _GLOBAL_LOCK = threading.Lock()
+_LESSON_CONTROL_LOCK = threading.RLock()
 _ACTIVE_SESSION: Optional[ActiveLessonSession] = None
 _PROVIDER_MANAGER = ProviderManager()
 
@@ -654,11 +670,67 @@ def get_active_session() -> Optional[ActiveLessonSession]:
 def set_active_session(session: Optional[ActiveLessonSession]):
     global _ACTIVE_SESSION
     with _GLOBAL_LOCK:
+        previous = _ACTIVE_SESSION
         _ACTIVE_SESSION = session
+    if not os.environ.get("ESL_TEACHING_TOKEN"):
+        return
+    if session is not None and session is not previous:
+        _save_teaching_session(session)
+    elif session is None and previous is not None and previous.state == "ended":
+        _save_teaching_session(previous, final=True)
+
+
+def assemble_live_words(dg_words, gl_words, aai_words, captured_clock):
+    newest = max((word.get("end") or 0.0 for word in dg_words), default=0.0)
+    return build_consensus_words(
+        dg_words,
+        gl_words,
+        aai_words=aai_words,
+        gladia_active=bool(os.environ.get("GLADIA_API_KEY")),
+        assemblyai_active=bool(os.environ.get("ASSEMBLYAI_API_KEY")),
+        audio_clock=max(captured_clock, newest),
+    )
+
+
+def _teaching_record(session, include_words=False):
+    root = os.environ.get("ESL_TEACHING_AUDIO_ROOT", "audio")
+    record = teaching_transcript.lesson_info(session, root)
+    if record is not None:
+        record["audio_clock_s"] = session.get_audio_clock()
+    if record is not None and include_words:
+        manager = get_provider_manager()
+        with manager.lock:
+            dg, gladia, assembly = (
+                manager.collect_raw_words(provider) for provider in ("deepgram", "gladia", "assemblyai")
+            )
+        record["words"] = assemble_live_words(
+            dg, gladia, assembly, float("inf") if session.state == "ended" else session.get_audio_clock()
+        )
+    return record
+
+
+def _save_teaching_session(session, final=False):
+    try:
+        record = _teaching_record(session, include_words=final)
+        if record is not None:
+            teaching_transcript.write_session_file(os.environ.get("ESL_TEACHING_AUDIO_ROOT", "audio"), record)
+    except Exception as exc:
+        log_event("teaching_snapshot_write_error", error_type=type(exc).__name__)
 
 
 def get_provider_manager() -> ProviderManager:
     return _PROVIDER_MANAGER
+
+
+def finish_active_lesson(expected_dir=None):
+    with _LESSON_CONTROL_LOCK:
+        session = get_active_session()
+        if expected_dir and (not session or session.lesson_dir != expected_dir):
+            return
+        if session:
+            session.close()
+        get_provider_manager().stop_all()
+        set_active_session(None)
 
 
 # ---------------------------------------------------------------------------
@@ -698,6 +770,23 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"status": "ok", "time": datetime.now(timezone.utc).isoformat()})
             return
 
+        if self.path in {"/teaching/status", "/teaching/snapshot"}:
+            token = os.environ.get("ESL_TEACHING_TOKEN")
+            authorization = self.headers.get("Authorization", "")
+            if not token or self.client_address[0] not in {"127.0.0.1", "::1"} or not hmac.compare_digest(
+                authorization.encode(), f"Bearer {token}".encode()
+            ):
+                self._send_json(404, {"error": "Not Found"})
+                return
+            session = get_active_session()
+            record = None
+            if session and session.state in {"recording", "paused"}:
+                record = _teaching_record(session, include_words=self.path == "/teaching/snapshot")
+                if get_active_session() is not session or session.state == "ended":
+                    record = None
+            self._send_json(200, {"lesson": record})
+            return
+
         if self.path == "/status":
             session = get_active_session()
             pm = get_provider_manager()
@@ -730,6 +819,13 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Not Found"})
 
     def do_POST(self):
+        if self.path in {"/lesson/start", "/lesson/end"} and os.environ.get("ESL_TEACHING_TOKEN"):
+            with _LESSON_CONTROL_LOCK:
+                self._post()
+        else:
+            self._post()
+
+    def _post(self):
         content_length = int(self.headers.get("Content-Length", 0))
 
         # 1. Start Lesson
@@ -770,7 +866,20 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
                     return
                 else:
                     # User started a new explicitly-named lesson without explicitly stopping the old one
-                    session.close()
+                    if os.environ.get("ESL_TEACHING_TOKEN"):
+                        finish_active_lesson()
+                    else:
+                        session.close()
+
+            if os.environ.get("ESL_TEACHING_TOKEN"):
+                if session and session.state == "paused":
+                    finish_active_lesson()
+                if not req_lesson_dir:
+                    base = lesson_dir
+                    suffix = 1
+                    while os.path.isdir(lesson_dir):
+                        lesson_dir = f"{base}_{suffix}"
+                        suffix += 1
 
             pm = get_provider_manager()
             pm.reset()
@@ -778,10 +887,6 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
             new_session = ActiveLessonSession(lesson_dir=lesson_dir, student=student, capture_mode=capture_mode)
             for src, rate in sources.items():
                 new_session.add_track(src, int(rate))
-            set_active_session(new_session)
-
-            pm = get_provider_manager()
-            pm.start_streams(sources)
 
             # Ensure lesson.json exists with student metadata immediately
             try:
@@ -793,6 +898,8 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 log_event("lesson_meta_write_error", lesson_dir=lesson_dir, error=str(e))
 
+            set_active_session(new_session)
+            pm.start_streams(sources)
             log_event("lesson_started_ingestion", lesson_dir=lesson_dir, student=student, sources=sources)
             self._send_json(200, {"ok": True, "lesson_dir": lesson_dir})
             return
@@ -863,12 +970,7 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
 
         # 5. End Lesson
         if self.path == "/lesson/end":
-            session = get_active_session()
-            if session:
-                session.close()
-            pm = get_provider_manager()
-            pm.stop_all()
-            set_active_session(None)
+            finish_active_lesson()
             log_event("lesson_ended_ingestion")
             self._send_json(200, {"ok": True, "state": "ended"})
             return

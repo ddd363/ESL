@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "ESL Transcript View",
+  "version": "1.0.0",
+  "description": "Compact transcript blocks in Open WebUI lesson chats.",
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "include_globs": ["http://127.0.0.1:8091/*"],
+      "css": ["transcript.css"],
+      "js": ["transcript.js"]
+    }
+  ]
+}

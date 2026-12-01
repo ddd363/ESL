@@ -11,3 +11,6 @@ evaluation/annotations.csv
 evaluation/manifest.csv
 evaluation/predictions/
 evaluation/results/
+
+# Contains the final transcript and student identity for the teaching bridge.
+/audio/*/teaching_session.json

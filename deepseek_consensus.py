@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-DEEPSEEK_UTTERANCE_MODEL = os.environ.get("DEEPSEEK_UTTERANCE_MODEL", "deepseek-chat")
+DEEPSEEK_UTTERANCE_MODEL = os.environ.get("DEEPSEEK_UTTERANCE_MODEL", "deepseek-flash")
 UTTERANCE_WINDOW_PADDING_S = 0.5
 
 DEEPSEEK_UTTERANCE_SYSTEM_PROMPT = (
@@ -164,6 +164,7 @@ def run_deepseek_utterance_job(
             max_tokens=150,
             timeout=15.0,
             stream=False,
+            **({"reasoning_effort": "none"} if model in {"deepseek-flash", "deepseek-v4-flash"} else {}),
         )
         raw_content = response.choices[0].message.content or ""
         resolved = parse_deepseek_utterance_reply(raw_content, fallback_text=fallback)

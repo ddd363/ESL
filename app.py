@@ -824,25 +824,7 @@ def collect_lesson_words():
     dg_words = collect_raw_deepgram_words()
     gl_words = collect_raw_gladia_words()
     aai_words = collect_raw_assemblyai_words()
-    gladia_key = os.environ.get("GLADIA_API_KEY")
-    gladia_active = bool(gladia_key)
-
-    assemblyai_key = os.environ.get("ASSEMBLYAI_API_KEY")
-    assemblyai_active = bool(assemblyai_key)
-
-    # Base clock on continuous captured-audio time, falling back to newest word end
-    captured_clock = get_captured_audio_clock()
-    newest_dg = newest_word_end(dg_words)
-    audio_clock = max(captured_clock, newest_dg)
-
-    return build_consensus_words(
-        dg_words,
-        gl_words,
-        aai_words=aai_words,
-        gladia_active=gladia_active,
-        assemblyai_active=assemblyai_active,
-        audio_clock=audio_clock,
-    )
+    return live_runtime.assemble_live_words(dg_words, gl_words, aai_words, get_captured_audio_clock())
 
 
 def group_turns(words):
@@ -1935,16 +1917,9 @@ def run_replicate_job(audio_path):
 # WITHOUT correcting the student's English.
 # ---------------------------------------------------------------------------
 DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-reasoner")
-# Output ceiling. deepseek-reasoner spends much of its budget on the hidden
-# reasoning trace BEFORE the answer, so a full-lesson transcript needs the
-# model's full 64000-token ceiling or it truncates (or returns nothing at all
-# when reasoning alone exhausts a smaller budget). deepseek-chat has no reasoning
-# trace but caps output at 8192 tokens and rejects anything larger, so its
-# default stays under that — note chat cannot fit a long (~6000+ word) lesson in
-# one shot. The default tracks the model; override with DEEPSEEK_MAX_TOKENS.
-# Only generated tokens are billed.
-_DEEPSEEK_DEFAULT_MAX_TOKENS = "64000" if "reasoner" in DEEPSEEK_MODEL else "8000"
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-pro")
+# Full-lesson synthesis needs room for both reasoning and the transcript.
+_DEEPSEEK_DEFAULT_MAX_TOKENS = "64000" if DEEPSEEK_MODEL == "deepseek-v4-pro" or "reasoner" in DEEPSEEK_MODEL else "8000"
 DEEPSEEK_MAX_TOKENS = int(os.environ.get("DEEPSEEK_MAX_TOKENS", _DEEPSEEK_DEFAULT_MAX_TOKENS))
 
 DEEPSEEK_SYSTEM_PROMPT = (
@@ -2085,7 +2060,7 @@ def run_deepseek_job(lesson_dir, audio_path):
 # spend most of its output reporting mishearings as learner errors — hence the
 # uncertain-word list in the payload and the instructions built around it.
 # ---------------------------------------------------------------------------
-DEEPSEEK_LIVE_MODEL = os.environ.get("DEEPSEEK_LIVE_MODEL", "deepseek-chat")
+DEEPSEEK_LIVE_MODEL = os.environ.get("DEEPSEEK_LIVE_MODEL", "deepseek-flash")
 LIVE_FEEDBACK_PROMPT_PATH = os.path.join("outputs", "live_feedback_prompt.txt")
 
 DEFAULT_LIVE_FEEDBACK_PROMPT = (
@@ -2362,6 +2337,7 @@ def run_live_feedback_job(sentence_id, system_prompt, model, payload, run_id=Non
             temperature=0,
             max_tokens=LIVE_FEEDBACK_MAX_TOKENS,
             stream=False,
+            **({"reasoning_effort": "none"} if model in {"deepseek-flash", "deepseek-v4-flash"} else {}),
         )
         result = parse_live_feedback_reply(
             response.choices[0].message.content, sentence=payload.get("sentence")
@@ -2941,11 +2917,8 @@ def handle_recorder_event(payload):
         st.session_state.lesson_active_seconds = payload.get("active_seconds") or 0
         st.session_state.lesson_state = "ended"
         saved_audio = save_lesson_audio(payload.get("audio") or {})
-        session = live_runtime.get_active_session()
-        if session:
-            session.close()
-        live_runtime.get_provider_manager().stop_all()
-        live_runtime.set_active_session(None)
+        expected_dir = st.session_state.get("lesson_dir") if os.environ.get("ESL_TEACHING_TOKEN") else None
+        live_runtime.finish_active_lesson(expected_dir)
         end_all_streams()
         autosave_lesson(force=True)
 

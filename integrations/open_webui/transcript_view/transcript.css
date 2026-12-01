@@ -1,0 +1,62 @@
+#messages-container .esl-transcript-hidden,
+#messages-container .esl-transcript-anchor > :not(.esl-transcript-block),
+#messages-container .esl-transcript-block[data-current] > summary {
+    display: none !important;
+}
+
+#messages-container .esl-transcript-anchor {
+    margin: 0 auto 0.5rem;
+    padding-block: 0;
+}
+
+#messages-container .esl-transcript-block {
+    color: inherit;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    text-align: left;
+}
+
+.esl-transcript-block > summary {
+    color: color-mix(in srgb, currentColor 72%, transparent);
+    cursor: pointer;
+    font-size: 0.75rem;
+    padding: 0.125rem 0;
+}
+
+.esl-transcript-block .esl-transcript-turn {
+    display: grid;
+    grid-template-columns: minmax(2.75rem, max-content) minmax(0, 1fr);
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.0625rem 0;
+    overflow-wrap: anywhere;
+}
+
+.esl-transcript-turn time {
+    color: color-mix(in srgb, currentColor 72%, transparent);
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+    padding-top: 0.1rem;
+}
+
+.esl-transcript-turn .esl-transcript-speaker {
+    font-weight: 600;
+}
+
+.esl-transcript-turn[data-speaker="teacher"] {
+    color: color-mix(in srgb, currentColor 76%, transparent);
+}
+
+.esl-transcript-turn[data-speaker="student"] {
+    font-weight: 600;
+}
+
+.esl-transcript-turn[data-speaker="student"] .esl-transcript-speaker {
+    font-weight: 750;
+}
+
+.esl-transcript-block .esl-transcript-note {
+    color: color-mix(in srgb, currentColor 72%, transparent);
+    font-size: 0.75rem;
+    margin: 0;
+}
