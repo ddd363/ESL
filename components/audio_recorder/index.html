@@ -2200,6 +2200,8 @@
             anchorOffsetPx: 0,
             feedbackScrollTop: 0,
             feedbackSeen: null,
+            feedbackAnchorId: "",
+            feedbackAnchorOffset: 0,
             feedbackEvidenceOpen: new Set(),
             lessonKey: "",
             lastPaneEl: null,
@@ -2566,6 +2568,7 @@
                 state.anchorOffsetPx = 0;
                 state.feedbackScrollTop = 0;
                 state.feedbackSeen = null;
+                state.feedbackAnchorId = "";
                 state.feedbackEvidenceOpen.clear();
               }
               if (key) {
@@ -2592,8 +2595,16 @@
                 for (const details of fbPane.querySelectorAll("details[data-observation]")) {
                   details.open = state.feedbackEvidenceOpen.has(details.dataset.observation);
                 }
-                if (!isFeedbackUserIntent() && state.feedbackScrollTop > 0) {
-                  setFeedbackScrollProgrammatic(fbPane, state.feedbackScrollTop);
+                if (state.feedbackScrollTop > 0) {
+                  let top = state.feedbackScrollTop;
+                  const anchor = Array.from(fbPane.querySelectorAll("[data-obs-id]"))
+                    .find(card => card.dataset.obsId === state.feedbackAnchorId);
+                  if (anchor) {
+                    top = fbPane.scrollTop + anchor.getBoundingClientRect().top
+                      - fbPane.getBoundingClientRect().top - state.feedbackAnchorOffset;
+                  }
+                  setFeedbackScrollProgrammatic(fbPane, top);
+                  state.feedbackScrollTop = top;
                 }
               }
               const indicator = doc.getElementById("monitor-new-feedback");
@@ -2722,6 +2733,11 @@
                   return;
                 }
                 state.feedbackScrollTop = target.scrollTop;
+                const top = target.getBoundingClientRect().top;
+                const card = Array.from(target.querySelectorAll("[data-obs-id]"))
+                  .find(candidate => candidate.getBoundingClientRect().bottom >= top);
+                state.feedbackAnchorId = card?.dataset.obsId || "";
+                state.feedbackAnchorOffset = card ? card.getBoundingClientRect().top - top : 0;
               }
             }, true);
 
@@ -2744,6 +2760,7 @@
                 if (feedback) {
                   setFeedbackScrollProgrammatic(feedback, feedback.scrollHeight);
                   state.feedbackScrollTop = feedback.scrollTop;
+                  state.feedbackAnchorId = "";
                   feedback.focus({preventScroll: true});
                 }
                 state.feedbackSeen = Number(newest.dataset.count);

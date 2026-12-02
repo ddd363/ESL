@@ -3299,8 +3299,12 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             flex: 0 0 auto !important;
             min-height: 0 !important;
         }
+        .st-key-live_feedback_panel [data-testid="stVerticalBlock"]:has(.st-key-monitor_header):has(.live-feedback-shell) {
+            gap: 0 !important;
+        }
         .st-key-monitor_header {
             gap: 0 !important;
+            background: #f2f4f7;
             padding: 2px 6px;
             border: 1px solid #d0d5dd;
             border-bottom: 0;
@@ -3313,10 +3317,13 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             align-items: center;
         }
         .st-key-monitor_header [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; }
-        .st-key-monitor_header [data-testid="stButton"] > button,
-        .st-key-monitor_header [data-testid="stPopover"] > button {
-            min-height: 24px !important; padding: 0 6px !important; border-radius: 5px;
+        .st-key-monitor_header button[data-testid^="stBaseButton"] {
+            height: 24px !important; min-height: 24px !important; max-height: 24px !important;
+            padding: 0 6px !important; border-radius: 5px;
             white-space: nowrap;
+        }
+        .st-key-monitor_toggle button[kind="primary"] {
+            background: #ecfdf3 !important; border-color: #6ce9a6 !important; color: #067647 !important;
         }
         .st-key-monitor_header button p { font-size: 11.5px !important; line-height: 1.2 !important; }
         .st-key-monitor_header [data-testid="stPopover"] > button svg { width: 12px; }
@@ -4132,7 +4139,8 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             .ctx-strip-detail { border-top-color: #1e293b; color: #94a3b8; }
             .ctx-strip-next, .lesson-status .status-next { background: #1e3a8a; color: #93c5fd; }
             .lesson-status .status-warn { background: #450a0a; border-color: #991b1b; color: #fecaca; }
-            .live-panel-bar { background: #1e293b; border-color: #334155; }
+            .live-panel-bar, .st-key-monitor_header { background: #1e293b; border-color: #334155; }
+            .monitor-status { border-color: #334155; }
             .live-split-grip { background: #475569; }
             .live-split-reset-btn { background: #1e293b; border-color: #475569; color: #cbd5e1; }
             .mic-settings-popover { background: #0f172a; border-color: #334155; color: #f1f5f9; }

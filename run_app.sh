@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# API keys live outside version control; export them for Deepgram + Replicate.
+# Export local provider credentials for the app.
 if [ -f .env.project1.local ]; then
   set -a
   # shellcheck disable=SC1091
@@ -11,11 +11,14 @@ if [ -f .env.project1.local ]; then
   set +a
 fi
 
-for key in DEEPGRAM_API_KEY REPLICATE_API_TOKEN DEEPSEEK_API_KEY; do
+for key in DEEPGRAM_API_KEY REPLICATE_API_TOKEN; do
   if [ -z "${!key:-}" ]; then
     echo "Warning: $key is not set — the app will start but that feature will not work." >&2
   fi
 done
+if [[ -z ${DEEPSEEK_API_KEY:-${DEEPSEEK_API:-}} ]]; then
+  printf '%s\n' 'Warning: Set DEEPSEEK_API_KEY in .env.project1.local to use DeepSeek.' >&2
+fi
 
 port=${STREAMLIT_SERVER_PORT:-8510}
 address=${STREAMLIT_SERVER_ADDRESS:-127.0.0.1}

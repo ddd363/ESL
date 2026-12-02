@@ -9,6 +9,7 @@ import streamlit as st
 import live_monitor as monitor
 import live_runtime
 import live_workspace
+from transcript_persistence import REVISION_FILE
 from monitor_analysis import CATEGORIES, DEFAULT_PROMPT, HISTORY_MODES, SENSITIVITY
 
 FILTERS = ("All", *CATEGORIES.values(), "High priority", "Saved or addressed", "Dismissed or retracted")
@@ -22,9 +23,9 @@ def _capture(folder, *, closed=False):
 def _settings(identity):
     if "monitor_settings" not in st.session_state:
         st.session_state.monitor_settings = monitor.load_settings()
-    mode, excerpt = st.session_state.get("monitor_history", ("", "None", ""))[1:] if (
-        st.session_state.get("monitor_history", ("",))[0] == identity["lesson_key"]
-    ) else ("None", "")
+    lesson_key, mode, excerpt = st.session_state.get("monitor_history", ("", "None", ""))
+    if lesson_key != identity["lesson_key"]:
+        mode, excerpt = "None", ""
     return replace(st.session_state.monitor_settings, history_mode=mode), excerpt
 
 
@@ -50,6 +51,8 @@ def _toggle(identity, key):
     settings, excerpt = _settings(identity)
     with capture.monitor_init_lock:
         if capture.monitor is None:
+            if monitor.provider_configuration_error(key):
+                return
             capture.monitor = monitor.CaptureMonitor(capture, monitor.build_provider(key))
         capture.monitor.configure(settings, _history(identity, settings, excerpt))
         capture.monitor.toggle()
@@ -57,7 +60,7 @@ def _toggle(identity, key):
 
 def _stamp(folder):
     answer = []
-    for name in (monitor.FILENAME, "transcript_revision.json"):
+    for name in (monitor.FILENAME, REVISION_FILE):
         try:
             stat = os.stat(os.path.join(folder, name))
             answer.append((stat.st_ino, stat.st_mtime_ns))
@@ -70,12 +73,7 @@ def _saved(folder):
     stamp = _stamp(folder)
     cache = st.session_state.get("monitor_history_cache") or {}
     if cache.get("stamp") != stamp:
-        record = monitor.read_record(folder)
-        error = ""
-        try:
-            monitor.saved_observations(folder, record)
-        except (OSError, ValueError):
-            error = "Evidence was checked, but live feedback could not be saved."
+        record, error = monitor.review_saved(folder)
         cache = {"stamp": _stamp(folder), "record": record, "error": error}
         st.session_state.monitor_history_cache = cache
     return cache
@@ -160,13 +158,16 @@ def _reset_prompt():
     st.session_state.monitor_prompt = DEFAULT_PROMPT
 
 
-def _settings_controls(identity, worker, view):
+def _settings_controls(identity, worker, view, configuration_error):
     settings, excerpt = _settings(identity)
+    mode = monitor.provider_mode()
     st.caption(
-        f'{monitor.provider_mode()} mode · {settings.max_requests:,} attempts and '
+        f'{mode} mode · {settings.max_requests:,} attempts and '
         f'{settings.max_tokens:,} tokens per lesson, including retries. Turning AI off stops new '
         'submissions. Already sent requests can finish and incur charges.'
     )
+    if configuration_error:
+        st.warning(configuration_error)
     st.caption(
         "DeepSeek mode sends newly settled dialogue, bounded preceding dialogue, speaker labels, "
         "relative times, uncertainty, lesson focus and objective, recent feedback, and optional context "
@@ -179,16 +180,21 @@ def _settings_controls(identity, worker, view):
         with st.expander("Error details"):
             st.text(view["error"] or view["save_error"] or st.session_state.monitor_ui_error)
     usage = view["usage"]
-    if usage["attempts"]:
-        average = usage["latency_ms"] / max(1, usage["attempts"]) / 1000
+    attempts = usage["attempts"] + usage["connection_failures"]
+    if attempts:
+        average = usage["latency_ms"] / attempts / 1000
         st.caption(
-            f'{usage["attempts"]} attempts · {usage["responses"]} responses · {usage["failures"]} failures · '
+            f'{attempts} attempts ({usage["attempts"]} sent) · {usage["responses"]} responses · {usage["failures"]} failures · '
             f'{usage["retries"]} retries · {usage["unknown"]} unknown usage · {average:.1f}s average'
         )
-        st.caption(
-            f'{usage["input"]:,} input ({usage["cached"]:,} cached) · {usage["output"]:,} output · '
-            f'${usage["estimated_usd"]:.4f} peak-rate estimate'
-        )
+        tokens = f'{usage["input"]:,} input ({usage["cached"]:,} cached) · {usage["output"]:,} output'
+        if mode == "DeepSeek":
+            cost = (
+                f'${usage["estimated_usd"]:.4f} peak-rate estimate'
+                if monitor.deepseek_model() == monitor.MODEL else "Cost estimate unavailable for this model"
+            )
+            tokens += f" · {cost}"
+        st.caption(tokens)
     with st.form("monitor_settings_form", border=False):
         interval = st.number_input("Poll every (seconds)", 5, 120, settings.interval, step=1)
         context = st.number_input("Preceding dialogue (seconds)", 0, 180, settings.context_seconds, step=5)
@@ -224,6 +230,7 @@ def _settings_controls(identity, worker, view):
 
 def _render(identity, api_key):
     folder = identity["lesson_dir"]
+    configuration_error = monitor.provider_configuration_error(api_key)
     active = None if st.session_state.get("lesson_loaded") else _capture(folder)
     closed = _capture(folder, closed=True) if active is None else None
     worker = (active or closed).monitor if active or closed else None
@@ -234,7 +241,9 @@ def _render(identity, api_key):
         record = cache.get("record") or monitor.read_record(None)
         view = {
             "enabled": False, "paused": False, "status": "Off", "observations": record["observations"],
-            "usage": record["usage"], "preview": None, "error": "", "save_error": cache.get("error", ""),
+            "usage": record["usage"], "preview": None,
+            "error": (record.get("last_batch") or {}).get("validation_error", ""),
+            "save_error": cache.get("error", ""),
         }
     observations = view["observations"]
     st.session_state.monitor_copy_items = (
@@ -257,7 +266,10 @@ def _render(identity, api_key):
             st.button(
                 "AI On" if enabled else "AI Off", key="monitor_toggle",
                 type="primary" if enabled else "secondary", on_click=_toggle, args=(identity, api_key),
-                disabled=not active or not active.require_ownership or active.paid_dispatch_closed,
+                disabled=(
+                    not active or not active.require_ownership or active.paid_dispatch_closed
+                    or (not enabled and bool(configuration_error))
+                ),
                 help="Turn automatic monitoring off" if enabled else "Turn automatic monitoring on for this recording",
             )
         with filters:
@@ -265,15 +277,19 @@ def _render(identity, api_key):
                 selected = _review_controls(identity, worker, observations)
         with settings:
             with st.popover("Settings"):
-                _settings_controls(identity, worker, view)
+                _settings_controls(identity, worker, view, configuration_error)
     cards = list(_cards(item for item in observations if _filter_matches(item, selected)))
     # Retain the existing injectable feedback fixture for the Phase 1 layout tests.
     cards = cards or (st.session_state.get("live_ai_feedback_items") or [])
     status = "Paused" if view["paused"] else view["status"]
+    if status == "Reply rejected":
+        status += " · See Settings"
+    if not view["enabled"] and configuration_error:
+        status = "Off · DeepSeek setup required"
     if view["enabled"] and monitor.provider_mode() == "Mock":
         status += " · Mock"
     body = live_workspace.render_live_ai_feedback_html(cards, status_text="No observations to show.")
-    count = sum(item["recurrence"] for item in observations if item["valid"])
+    count = sum(len(item["examples"]) for item in observations)
     st.markdown(
         f'<div class="live-feedback-shell"><div class="monitor-status" role="status">'
         f'{html.escape(status)} <button type="button" id="monitor-new-feedback" data-count="{count}" hidden>New feedback ↓</button>'

@@ -12,12 +12,13 @@ import httpx
 
 import live_workspace
 import monitor_analysis as analysis
-from live_runtime import PaidDispatchCancelled, PaidDispatchScope
-from transcript_persistence import atomic_write_json, load_committed_transcript_snapshot
+from live_runtime import PaidDispatchCancelled
+from transcript_persistence import REVISION_FILE, atomic_write_json, load_committed_transcript_snapshot
 
 FILENAME = "live_monitor.json"
 SETTINGS_PATH = os.path.join("outputs", "live_monitor_settings.json")
 MODEL = "deepseek-flash"
+BASE_URL = "https://api.deepseek.com"
 # Peak USD per million tokens, verified 2026-12-02. Using peak avoids
 # guessing DeepSeek's holiday calendar. Estimates are informational.
 PEAK_RATES = (0.006, 0.30, 1.20)
@@ -45,6 +46,8 @@ class Settings:
             return max(minimum, min(value, maximum)) if type(value) is int else getattr(cls, name)
 
         categories = values.get("categories", cls.categories)
+        if not isinstance(categories, (list, tuple)):
+            categories = cls.categories
         return cls(
             interval=integer("interval", 5, 120),
             context_seconds=integer("context_seconds", 0, 180),
@@ -77,7 +80,7 @@ def _record(lesson_id):
         "usage": dict.fromkeys((
             "attempts", "responses", "failures", "retries", "input", "cached",
             "uncached", "output", "unknown", "unknown_token_allowance",
-            "latency_ms", "estimated_usd",
+            "latency_ms", "estimated_usd", "connection_failures",
         ), 0),
     }
 
@@ -92,6 +95,13 @@ def _validate_record(record):
         or set(record["usage"]) != set(_record("")["usage"])
     ):
         raise ValueError("Invalid live monitor record")
+    if any(
+        not isinstance(item, dict) or item.get("category") not in analysis.CATEGORIES
+        or item.get("lesson_id") != record["lesson_id"] or not isinstance(item.get("examples"), list)
+        or not item.get("id") or item.get("teacher_action") not in TEACHER_ACTIONS
+        for item in record["observations"]
+    ):
+        raise ValueError("Invalid saved observation")
 
 
 def read_record(folder, lesson_id=None):
@@ -102,7 +112,7 @@ def read_record(folder, lesson_id=None):
             _validate_record(saved)
             if lesson_id is None or saved["lesson_id"] == lesson_id:
                 return saved
-        except (OSError, ValueError):
+        except (OSError, TypeError, ValueError):
             pass
     return _record(lesson_id or "")
 
@@ -111,20 +121,29 @@ def write_record(folder, record):
     atomic_write_json(os.path.join(folder, FILENAME), record, validator=_validate_record)
 
 
-def saved_observations(folder, record):
-    # Historical review uses the latest committed evidence, including revisions
-    # published after the live worker stopped.
+def _revalidate_saved(folder, record):
     if record["observations"]:
         snapshot = load_committed_transcript_snapshot(folder)
         if snapshot.get("lesson_id") == record["lesson_id"]:
-            analysis.revalidate(record["observations"], analysis.evidence_from_snapshot(snapshot))
-    return record["observations"]
+            return analysis.revalidate(record["observations"], analysis.evidence_from_snapshot(snapshot))
+    return False
+
+
+def review_saved(folder):
+    with _HISTORY_LOCK:
+        record = read_record(folder)
+        if _revalidate_saved(folder, record):
+            try:
+                write_record(folder, record)
+            except (OSError, ValueError):
+                return record, "Evidence was checked, but live feedback could not be saved."
+        return record, ""
 
 
 def saved_action(folder, item_id, action):
     with _HISTORY_LOCK:
         record = read_record(folder)
-        saved_observations(folder, record)
+        _revalidate_saved(folder, record)
         if set_teacher_action(record, item_id, action):
             write_record(folder, record)
 
@@ -140,14 +159,23 @@ def set_teacher_action(record, item_id, action):
 
 
 class Transport(httpx.BaseTransport):
-    """Final application-side admission before handing the request to HTTPX."""
+    """Admit POSTs only when the connection is ready to send request headers."""
 
     def __init__(self, authorize, inner=None):
         self.authorize = authorize
-        self.inner = inner if inner is not None else httpx.HTTPTransport(retries=0, trust_env=False)
+        self.inner = inner if inner is not None else httpx.HTTPTransport(retries=0, http2=False, trust_env=False)
 
     def handle_request(self, request):
-        self.authorize()
+        if isinstance(self.inner, httpx.MockTransport):
+            self.authorize()
+        else:
+            # HTTPX forwards the HTTP Core trace callback. It runs after DNS,
+            # connection and TLS setup. Keep those and response I/O outside
+            # the lifecycle lock. This transport uses HTTP/1.1 exclusively.
+            def trace(event, details):
+                if event == "http11.send_request_headers.started":
+                    self.authorize()
+            request.extensions["trace"] = trace
         return self.inner.handle_request(request)
 
     def close(self):
@@ -157,9 +185,11 @@ class Transport(httpx.BaseTransport):
 class DeepSeekProvider:
     label = "DeepSeek"
 
-    def __init__(self, key, transport_factory=None):
+    def __init__(self, key, transport_factory=None, *, base_url=BASE_URL, model=MODEL):
         self.key = key
         self.transport_factory = transport_factory
+        self.base_url = base_url
+        self.model = model
 
     def complete(self, messages, authorize):
         from openai import OpenAI
@@ -169,10 +199,10 @@ class DeepSeekProvider:
         inner = self.transport_factory() if self.transport_factory else None
         timeout = httpx.Timeout(15, connect=5, pool=3)
         with httpx.Client(transport=Transport(authorize, inner), timeout=timeout, trust_env=False) as http:
-            client = OpenAI(api_key=self.key, base_url="https://api.deepseek.com", max_retries=0, http_client=http)
+            client = OpenAI(api_key=self.key, base_url=self.base_url, max_retries=0, http_client=http)
             try:
                 response = client.chat.completions.create(
-                    model=MODEL, messages=messages, response_format={"type": "json_object"},
+                    model=self.model, messages=messages, response_format={"type": "json_object"},
                     max_tokens=analysis.MAX_OUTPUT_TOKENS, extra_body={"thinking": {"type": "disabled"}},
                 )
             except Exception as exc:
@@ -207,18 +237,63 @@ class MockProvider:
 
 
 def provider_mode():
-    return "DeepSeek" if os.environ.get("ESL_MONITOR_PROVIDER", "").lower() == "deepseek" else "Mock"
+    mode = os.environ.get("ESL_MONITOR_PROVIDER", "").strip().lower() or "deepseek"
+    return {"deepseek": "DeepSeek", "mock": "Mock"}.get(mode, "Invalid")
+
+
+def deepseek_model():
+    return os.environ.get("DEEPSEEK_LIVE_MODEL", MODEL).strip()
+
+
+def provider_configuration_error(key):
+    mode = provider_mode()
+    if mode == "Mock":
+        return ""
+    if mode == "Invalid":
+        return "Set ESL_MONITOR_PROVIDER to deepseek or mock and restart the app."
+    if not key or not key.strip():
+        return "Set DEEPSEEK_API_KEY in .env.project1.local and restart the app."
+    try:
+        url = httpx.URL(os.environ.get("DEEPSEEK_BASE_URL", BASE_URL))
+        if url.scheme not in ("http", "https") or not url.host:
+            raise httpx.InvalidURL("Expected an absolute HTTP or HTTPS URL")
+    except (httpx.InvalidURL, ValueError):
+        return "Check DEEPSEEK_BASE_URL and restart the app."
+    if not deepseek_model():
+        return "Set DEEPSEEK_LIVE_MODEL to a valid model and restart the app."
+    return ""
 
 
 def build_provider(key):
-    return DeepSeekProvider(key) if provider_mode() == "DeepSeek" else MockProvider()
+    error = provider_configuration_error(key)
+    if error:
+        raise ValueError(error)
+    if provider_mode() == "Mock":
+        return MockProvider()
+    return DeepSeekProvider(
+        key.strip(), base_url=os.environ.get("DEEPSEEK_BASE_URL", BASE_URL), model=deepseek_model(),
+    )
 
 
-class CaptureMonitor(PaidDispatchScope):
+def provider_failure(code, error_type):
+    if code in (401, 403):
+        return "DeepSeek access denied", "Check the DeepSeek API key and permissions for the configured endpoint and model."
+    if code == 402:
+        return "DeepSeek balance required", "Check the DeepSeek account balance."
+    if code in (400, 404, 422):
+        return "DeepSeek configuration rejected", f"Check DEEPSEEK_BASE_URL and DEEPSEEK_LIVE_MODEL. Provider HTTP {code}."
+    if code == 429:
+        return "Rate limited", "DeepSeek is rate limiting requests. Provider HTTP 429."
+    return "Unavailable", f"Provider HTTP {code}." if code else f"Provider error ({error_type})."
+
+
+class CaptureMonitor:
     """One worker and at most one pending/in-flight batch for an owned capture."""
 
     def __init__(self, capture, provider):
-        super().__init__(capture.lesson_id, capture)
+        self.lesson = capture.lesson_id
+        self.capture = capture
+        self.lock = capture.paid_dispatch_lock
         self.provider = provider
         self.folder = capture.lesson_dir
         self.capture_generation = capture.generation
@@ -236,6 +311,7 @@ class CaptureMonitor(PaidDispatchScope):
         self.next_poll = 0
         self.wake = threading.Event()
         self.save_lock = threading.Lock()
+        self.record_lock = threading.Lock()
         self.thread = None
         self.snapshot_stamp = None
         self.snapshot = {}
@@ -262,7 +338,11 @@ class CaptureMonitor(PaidDispatchScope):
             self.preview = None
             self.next_poll = 0
             if self.enabled:
-                self.start = {source: self.capture.get_audio_clock(source) + .5 for source in ("student", "teacher")}
+                elapsed = self.capture.recording_elapsed_s()
+                self.start = {
+                    source: max(self.capture.get_audio_clock(source) + .5, elapsed + .25)
+                    for source in ("student", "teacher")
+                }
                 if self.thread is None:
                     self.thread = threading.Thread(target=self._run, name="live-teaching-monitor", daemon=True)
                     self.thread.start()
@@ -279,25 +359,28 @@ class CaptureMonitor(PaidDispatchScope):
                 self.wake.set()
 
     def view(self):
+        with self.record_lock:
+            observations = copy.deepcopy(self.record["observations"])
+            usage = dict(self.record["usage"])
+            validation_error = (self.record.get("last_batch") or {}).get("validation_error", "")
         with self.lock:
             enabled = self.enabled and not self.capture.paid_dispatch_closed
             paused = enabled and self.capture.state != "recording"
             return {
                 "enabled": enabled, "paused": paused, "status": self.status if enabled else "Off",
-                "error": self.error if enabled else "", "save_error": self.save_error,
-                "observations": copy.deepcopy(self.record["observations"]),
-                "usage": dict(self.record["usage"]), "preview": self.preview,
+                "error": self.error if enabled else validation_error, "save_error": self.save_error,
+                "observations": observations, "usage": usage, "preview": self.preview,
             }
 
     def action(self, item_id, action):
-        with self.lock:
+        with self.record_lock:
             changed = set_teacher_action(self.record, item_id, action)
         if changed:
             self._save()
 
     def _save(self):
         with self.save_lock:
-            with self.lock:
+            with self.record_lock:
                 record = copy.deepcopy(self.record)
             try:
                 write_record(self.folder, record)
@@ -309,7 +392,7 @@ class CaptureMonitor(PaidDispatchScope):
 
     def _refresh(self):
         try:
-            stat = os.stat(os.path.join(self.folder, "transcript_revision.json"))
+            stat = os.stat(os.path.join(self.folder, REVISION_FILE))
             stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
         except OSError:
             return
@@ -319,21 +402,15 @@ class CaptureMonitor(PaidDispatchScope):
         if snapshot.get("lesson_id") != self.lesson:
             return
         evidence = analysis.evidence_from_snapshot(snapshot)
-        with self.lock:
-            observations = copy.deepcopy(self.record["observations"])
-        changed = analysis.revalidate(observations, evidence)
         self.snapshot_stamp, self.snapshot, self.evidence = stamp, snapshot, evidence
+        with self.record_lock:
+            changed = analysis.revalidate(self.record["observations"], evidence)
         if changed:
-            with self.lock:
-                actions = {item["id"]: item["teacher_action"] for item in self.record["observations"]}
-                for item in observations:
-                    item["teacher_action"] = actions[item["id"]]
-                self.record["observations"] = observations
             self._save()
 
     def _budget_available(self, allowance=0):
         usage = self.record["usage"]
-        return usage["attempts"] < self.settings.max_requests and (
+        return usage["attempts"] + usage["connection_failures"] < self.settings.max_requests and (
             usage["input"] + usage["output"] + usage["unknown_token_allowance"] + allowance
             <= self.settings.max_tokens
         )
@@ -353,9 +430,9 @@ class CaptureMonitor(PaidDispatchScope):
             if isinstance(self.provider, DeepSeekProvider) and not self.provider.key:
                 self.status, self.error = "Unavailable", "Set the DeepSeek API key and restart the app."
                 return
-            previous = copy.deepcopy(self.record["observations"])
         clock = self.snapshot.get("audio_clock_s") or 0
-        with self.lock:
+        with self.record_lock:
+            previous = copy.deepcopy(self.record["observations"][-30:])
             self.record["processed"] = [
                 row for row in self.record["processed"] if row["end"] >= clock - analysis.BACKLOG_SECONDS - 10
             ]
@@ -386,19 +463,21 @@ class CaptureMonitor(PaidDispatchScope):
 
     def _execute(self, key, settings, rows, messages, allowance, backlog):
         batch_id = uuid.uuid4().hex
+        checkpointed = False
         for retry in range(MAX_RETRIES + 1):
             admitted = False
 
             def authorize():
-                nonlocal admitted
-                with self.lock:
+                nonlocal admitted, checkpointed
+                with self.record_lock, self.lock:
                     if admitted or not self._permitted(key) or not self._budget_available(allowance):
                         raise PaidDispatchCancelled()
                     admitted = True
                     usage = self.record["usage"]
                     usage["attempts"] += 1
                     usage["retries"] += retry > 0
-                    if not retry:
+                    if not checkpointed:
+                        checkpointed = True
                         self.record["processed"].extend(
                             {field: row[field] for field in ("speaker", "sentence", "segment", "start", "end", "revision")}
                             for ref, row in rows.items() if ref.startswith("n")
@@ -421,27 +500,38 @@ class CaptureMonitor(PaidDispatchScope):
                 return
             except Exception as exc:
                 code = getattr(exc, "status_code", None)
-                retryable = admitted and (
+                retryable = (
                     code in (408, 429) or isinstance(code, int) and code >= 500
                     or type(exc).__name__ in ("APITimeoutError", "APIConnectionError", "TimeoutError")
                 )
-                with self.lock:
+                with self.record_lock, self.lock:
+                    still_authorized = self._permitted(key, publication=True)
                     if admitted:
                         self._account(None, allowance, started, failed=True)
                         self.record["last_batch"]["status"] = "failed"
-                    if self._permitted(key, publication=True):
-                        self.status = "Rate limited" if code == 429 else "Unavailable"
-                        self.error = f"Provider HTTP {code}." if code else f"Provider error ({type(exc).__name__})."
-                if admitted:
+                    elif still_authorized:
+                        counts = self.record["usage"]
+                        counts["connection_failures"] += 1
+                        counts["failures"] += 1
+                        counts["retries"] += retry > 0
+                        counts["latency_ms"] += round((time.monotonic() - started) * 1000)
+                    if still_authorized:
+                        self.status, self.error = provider_failure(code, type(exc).__name__)
+                if admitted or still_authorized:
                     self._save()
                 if not retryable or retry == MAX_RETRIES:
                     return
                 # An Off, settings change or closure may wake the worker. The
                 # lifecycle and budget are checked again before the next attempt.
+                with self.lock:
+                    self.wake.clear()
+                    if not self._permitted(key):
+                        return
                 self.wake.wait(RETRY_BACKOFF)
                 continue
-            if admitted:
-                self._complete(key, settings, rows, batch_id, content, usage, allowance, started, backlog)
+            if not admitted:
+                raise RuntimeError("Provider returned without transport admission")
+            self._complete(key, settings, rows, batch_id, content, usage, allowance, started, backlog)
             return
 
     def _account(self, usage, allowance, started, *, failed):
@@ -464,15 +554,19 @@ class CaptureMonitor(PaidDispatchScope):
         uncached = input_tokens - cached
         for key, value in (("input", input_tokens), ("output", output), ("cached", cached), ("uncached", uncached)):
             counts[key] += value
-        if self.provider.label == "DeepSeek":
+        if self.provider.label == "DeepSeek" and self.provider.model == MODEL:
             counts["estimated_usd"] += (cached * PEAK_RATES[0] + uncached * PEAK_RATES[1] + output * PEAK_RATES[2]) / 1_000_000
 
     def _complete(self, key, settings, rows, batch_id, content, usage, allowance, started, backlog):
         try:
-            findings = analysis.parse_response(content, rows, settings.categories)
+            findings, rejected = analysis.parse_response(content, rows, settings.categories)
             error = ""
+            if rejected:
+                summary = f"Skipped feedback items ({len(rejected)})" if findings else "Rejected response"
+                error = " · ".join((summary, *dict.fromkeys(rejected)))
         except (ValueError, TypeError) as exc:
             findings, error = [], f"Rejected response · {exc}"
+        failed = bool(error and not findings)
         self._refresh()
         # Reconcile against the latest committed revision before accepting any item.
         index = analysis.evidence_index(self.evidence)
@@ -485,16 +579,20 @@ class CaptureMonitor(PaidDispatchScope):
                 for row, submitted in zip(current, finding["evidence"]):
                     row["submitted_revision"] = submitted["revision"]
                 supported.append(finding | {"evidence": current})
-        with self.lock:
-            self._account(usage, allowance, started, failed=bool(error))
-            authorized = self._permitted(key, publication=True)
-            self.record["last_batch"]["status"] = (
-                "discarded" if not authorized else "invalid" if error else "processed"
-            )
-            if authorized:
-                analysis.merge_findings(self.record, supported, batch_id)
-                self.error = error
-                self.status = "Unavailable" if error else "Catching up" if backlog else "Up to date"
+        with self.record_lock:
+            self._account(usage, allowance, started, failed=failed)
+            proposed = self.record | {"observations": copy.deepcopy(self.record["observations"])}
+            analysis.merge_findings(proposed, supported, batch_id)
+            with self.lock:
+                authorized = self._permitted(key, publication=True)
+                batch = self.record["last_batch"]
+                batch["status"] = "discarded" if not authorized else "invalid" if failed else "processed"
+                if authorized:
+                    if error:
+                        batch["validation_error"] = error
+                    self.record["observations"] = proposed["observations"]
+                    self.error = error
+                    self.status = "Reply rejected" if failed else "Catching up" if backlog else "Up to date"
         self._save()
 
     def _run(self):
@@ -510,6 +608,8 @@ class CaptureMonitor(PaidDispatchScope):
                 if enabled or revalidate:
                     self._refresh()
                 if self.capture.monitor_finalized.is_set():
+                    if revalidate:
+                        self._refresh()
                     return
                 if due:
                     self._poll()

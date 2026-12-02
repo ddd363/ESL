@@ -964,7 +964,7 @@ def render_live_ai_feedback_html(
             snippet_html = f'<div class="ai-card-snippet">"{snippet}"</div>' if snippet else ""
             action_html = f'<div class="ai-card-action">→ {action}</div>' if action else ""
             card_html.append(
-                f'<div class="live-ai-card priority-{priority}" data-obs-idx="{idx}">'
+                f'<div class="live-ai-card priority-{priority}" data-obs-idx="{idx}" data-obs-id="{obs_id}">'
                 f'<div class="ai-card-header">{ts_html}'
                 f'<span class="ai-card-cat">{category}</span>{tags_html}'
                 f"</div>"
