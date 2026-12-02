@@ -124,13 +124,20 @@ def run(browser, runtime, recorder, provider, port, teaching_env):
         page.goto(origin, wait_until="domcontentloaded")
         page.locator("#chat-input").wait_for()
         dismiss_changelog(page)
-        lesson_dir = "audio/simulated-lesson"
-        runtime.lesson_library.write_lesson_meta(lesson_dir, objective="Compare past and present travel.")
+        import uuid
+
+        recorder.headers["Authorization"] = f"Bearer {runtime.get_capture_token()}"
+        owner = uuid.uuid4().hex
         lesson = request(recorder, "POST", "/lesson/start", json={
-            "student": STUDENT, "lesson_dir": lesson_dir,
+            "student": STUDENT, "owner": owner,
             "sources": {"teacher": SAMPLE_RATE, "student": SAMPLE_RATE},
         })
-        assert lesson["lesson_dir"] == lesson_dir
+        lesson_dir = lesson["lesson_dir"]
+        runtime.lesson_library.write_lesson_meta(lesson_dir, objective="Compare past and present travel.")
+        recorder.headers.update({
+            "X-Capture-Owner": owner, "X-Lesson-Id": lesson["lesson_id"],
+            "X-Capture-Generation": str(lesson["generation"]),
+        })
         session = runtime.get_active_session()
 
         def chat_from_marker():
@@ -219,12 +226,18 @@ def run(browser, runtime, recorder, provider, port, teaching_env):
                 assert ack["ok"] and ack["samples"] == WIDTH * SAMPLE_RATE and ack["status"] == "accepted"
 
         bucket = 0
+        control_seq = 0
         while bucket < 120:
             feed(bucket)
             if bucket == 60:
-                request(recorder, "POST", "/lesson/pause")
+                control_seq += 1
+                request(recorder, "POST", "/lesson/pause", json={
+                    "control_seq": control_seq,
+                    "expected_seqs": {"student": bucket + 1, "teacher": bucket + 1},
+                })
                 assert request(recorder, "GET", "/status")["lesson_state"] == "paused"
-                request(recorder, "POST", "/lesson/resume")
+                control_seq += 1
+                request(recorder, "POST", "/lesson/resume", json={"control_seq": control_seq})
             if bucket in checks:
                 question, expected = checks[bucket]
                 page.locator("#chat-input").fill(question)
@@ -249,7 +262,11 @@ def run(browser, runtime, recorder, provider, port, teaching_env):
             eventually(lambda: milestone(bucket + 1), 10, f"30-second publication {bucket + 1}")
             bucket += 1
 
-        request(recorder, "POST", "/lesson/end")
+        end = request(recorder, "POST", "/lesson/end", json={
+            "control_seq": control_seq + 1,
+            "expected_seqs": {"student": bucket, "teacher": bucket},
+        })
+        assert end["complete"], end
         eventually(lambda: len(native_history(client, chat)["messages"]) == 133, 20, "final native transcript")
         history = native_history(client, chat)
         assert_linear(history)

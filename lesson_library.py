@@ -14,6 +14,8 @@ import json
 import os
 import tempfile
 
+from transcript_persistence import REVISION_FILE, read_committed_revision
+
 LESSON_AUDIO_EXTS = {".wav", ".m4a", ".webm", ".ogg", ".mp4", ".mp3"}
 SOURCES = ("student", "teacher")
 # When a microphone has more than one file, which one the app works from.
@@ -89,10 +91,20 @@ def lesson_entry(lesson_dir):
     words_path = os.path.join(lesson_dir, "words.json")
     words_con_path = os.path.join(lesson_dir, "words_consensus.json")
     transcript_path = os.path.join(lesson_dir, "transcript.txt")
+    has_words = os.path.exists(words_path) or os.path.exists(words_con_path)
+    has_transcript = os.path.exists(transcript_path)
     times = [os.path.getmtime(p) for p in tracks.values() if os.path.exists(p)]
     for path in (words_path, words_con_path, transcript_path):
         if os.path.exists(path):
             times.append(os.path.getmtime(path))
+    committed_path = os.path.join(lesson_dir, REVISION_FILE)
+    if os.path.isfile(committed_path):
+        if has_words and has_transcript:
+            times.append(os.path.getmtime(committed_path))
+        elif committed := read_committed_revision(lesson_dir):
+            has_words = has_words or bool(committed["words_consensus"] or committed["words"])
+            has_transcript = True
+            times.append(os.path.getmtime(committed_path))
     meta = read_lesson_meta(lesson_dir)
     return {
         "dir": lesson_dir,
@@ -100,8 +112,8 @@ def lesson_entry(lesson_dir):
         "student": meta.get("student") or "",
         "recorded": meta.get("recorded") or "",
         "tracks": tracks,
-        "has_words": os.path.exists(words_path) or os.path.exists(words_con_path),
-        "has_transcript": os.path.exists(transcript_path),
+        "has_words": has_words,
+        "has_transcript": has_transcript,
         "modified": max(times) if times else 0.0,
     }
 

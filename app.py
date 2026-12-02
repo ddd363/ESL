@@ -43,6 +43,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from time import perf_counter
 try:
@@ -67,6 +68,9 @@ import lesson_library
 import lesson_turns
 import live_runtime
 import live_workspace
+if _HAS_STREAMLIT:
+    import monitor_ui
+import transcript_persistence
 from feedback_retrospective import (
     atomic_save_feedback,
     create_retrospective_snapshot,
@@ -166,9 +170,8 @@ audio_recorder_component = (
     if components is not None
     else None
 )
-BACKGROUND_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-# Lives in live_runtime so it survives a rerun; app.py's module body re-executes
-# about twice a second during a lesson.
+# Keep executors alive and bounded across Streamlit reruns.
+BACKGROUND_EXECUTOR = live_runtime.POST_LESSON_EXECUTOR
 LIVE_FEEDBACK_EXECUTOR = live_runtime.EXECUTOR
 
 MIME_EXTENSIONS = {
@@ -772,7 +775,10 @@ def handle_audio_chunk(payload):
 # ---------------------------------------------------------------------------
 def collect_raw_deepgram_words():
     """All finalized Deepgram words so far: retired streams + live streams, sorted."""
-    if st.session_state.get("lesson_loaded"):
+    session = live_runtime.get_active_session()
+    if st.session_state.get("lesson_loaded") or (
+        session is not None and session.lesson_dir != st.session_state.get("lesson_dir")
+    ):
         return list(st.session_state.get("lesson_words_deepgram", st.session_state.get("lesson_words", [])))
     words = live_runtime.get_provider_manager().collect_raw_words("deepgram")
     if not words:
@@ -785,7 +791,10 @@ def collect_raw_deepgram_words():
 
 def collect_raw_gladia_words():
     """All finalized Gladia words so far: retired streams + live streams, sorted."""
-    if st.session_state.get("lesson_loaded"):
+    session = live_runtime.get_active_session()
+    if st.session_state.get("lesson_loaded") or (
+        session is not None and session.lesson_dir != st.session_state.get("lesson_dir")
+    ):
         return list(st.session_state.get("lesson_words_gladia", []))
     words = live_runtime.get_provider_manager().collect_raw_words("gladia")
     if not words:
@@ -796,7 +805,10 @@ def collect_raw_gladia_words():
 
 def collect_raw_assemblyai_words():
     """All finalized AssemblyAI words so far: retired streams + live streams, sorted."""
-    if st.session_state.get("lesson_loaded"):
+    session = live_runtime.get_active_session()
+    if st.session_state.get("lesson_loaded") or (
+        session is not None and session.lesson_dir != st.session_state.get("lesson_dir")
+    ):
         return list(st.session_state.get("lesson_words_assemblyai", []))
     words = live_runtime.get_provider_manager().collect_raw_words("assemblyai")
     if not words:
@@ -819,29 +831,38 @@ def get_captured_audio_clock():
 
 
 def collect_raw_transcript_snapshot():
-    """Compute one deterministic raw snapshot per refresh for display, copy, autosave, and inspection."""
-    lesson_loaded = bool(st.session_state.get("lesson_loaded"))
-    raw_dg = collect_raw_deepgram_words()
-    raw_gl = collect_raw_gladia_words()
-    raw_aai = collect_raw_assemblyai_words()
+    """Return detached ASR words and stable segment references for one lesson."""
+    observed_ns = time.time_ns()
+    lesson_dir = st.session_state.get("lesson_dir")
+    session = live_runtime.get_active_session()
+    manager = live_runtime.get_provider_manager()
+    with manager.lock:
+        raw_dg = collect_raw_deepgram_words()
+        raw_gl = collect_raw_gladia_words()
+        raw_aai = collect_raw_assemblyai_words()
+        recording = st.session_state.get("lesson_state") == "recording"
+        interim = interim_by_source() if recording and (not session or session.lesson_dir == lesson_dir) else {}
     audio_clock = get_captured_audio_clock()
-
-    if lesson_loaded and st.session_state.get("lesson_words"):
-        consensus_words = list(st.session_state.lesson_words)
+    if st.session_state.get("lesson_loaded"):
+        consensus_words = list(st.session_state.get("lesson_words") or raw_dg)
     else:
         consensus_words = live_runtime.assemble_live_words(raw_dg, raw_gl, raw_aai, audio_clock)
 
-    source_words = consensus_words if consensus_words else raw_dg
-    turns = group_turns(source_words)
-    interim = interim_by_source() if st.session_state.get("lesson_state") == "recording" else {}
+    turns = group_turns(consensus_words or raw_dg)
+    lesson_key = (lesson_dir, session.lesson_id if session and session.lesson_dir == lesson_dir else None)
+    previous_key, previous = st.session_state.get("canonical_transcript_segments") or (None, [])
+    if previous_key != lesson_key:
+        previous = transcript_persistence.read_committed_revision(lesson_dir).get("segments", [])
+    segments = transcript_persistence.assign_segment_ids(turns, previous)
+    st.session_state.canonical_transcript_segments = (lesson_key, segments)
+    for turn, segment in zip(turns, segments):
+        turn["segment_id"] = segment["id"]
+    revision = hashlib.sha256(json.dumps(turns, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return {
-        "raw_dg": raw_dg,
-        "raw_gl": raw_gl,
-        "raw_aai": raw_aai,
-        "audio_clock": audio_clock,
-        "consensus_words": consensus_words,
-        "turns": turns,
-        "interim": interim,
+        "raw_dg": raw_dg, "raw_gl": raw_gl, "raw_aai": raw_aai,
+        "audio_clock": audio_clock, "consensus_words": consensus_words,
+        "turns": turns, "interim": interim, "segments": segments, "revision": revision,
+        "observed_ns": observed_ns,
     }
 
 
@@ -976,10 +997,11 @@ def sync_transcript_to_obsidian(lesson_dir, text):
                 except Exception as be:
                     log_event("obsidian_backup_error", error=str(be))
         
-        with open(filepath, "w", encoding="utf-8") as f:
-            f.write(text)
+        transcript_persistence.atomic_write_text(filepath, text)
     except Exception as e:
         log_event("obsidian_sync_error", lesson_dir=lesson_dir, error=str(e))
+        return False
+    return True
 
 
 def autosave_lesson(force=False, snapshot=None):
@@ -990,80 +1012,55 @@ def autosave_lesson(force=False, snapshot=None):
     last = st.session_state.get("autosave_last_at")
     if not force and last is not None and now - last < AUTOSAVE_INTERVAL_S:
         return
-    if snapshot is not None:
-        consensus_words = snapshot["consensus_words"]
-        raw_dg = snapshot["raw_dg"]
-        raw_gl = snapshot["raw_gl"]
-        raw_aai = snapshot["raw_aai"]
-        base_turns = snapshot["turns"]
-    else:
-        consensus_words = collect_lesson_words()
-        raw_dg = collect_raw_deepgram_words()
-        raw_gl = collect_raw_gladia_words()
-        raw_aai = collect_raw_assemblyai_words()
-        base_turns = group_turns(consensus_words if consensus_words else raw_dg)
-    if not consensus_words and not raw_dg and not force:
+    session = live_runtime.get_active_session()
+    if session and session.lesson_dir != lesson_dir:
         return
-    # Shallow copy turns so legacy DeepSeek utterance overrides never mutate the raw snapshot.
-    turns = [dict(t) for t in base_turns]
-
-    # Safety guard: Never overwrite an existing non-empty transcript with an empty one
-    t_path = lesson_transcript_path(lesson_dir)
-    if not turns and os.path.exists(t_path) and os.path.getsize(t_path) > 100:
-        log_event("autosave_refused_empty", lesson_dir=lesson_dir)
+    snapshot = snapshot or collect_raw_transcript_snapshot()
+    if not snapshot["consensus_words"] and not snapshot["raw_dg"]:
         return
-    deepseek_utts = st.session_state.get("deepseek_utterances") or {}
-    if deepseek_utts:
-        for t in turns:
-            utt_id = make_utterance_key(t["source"], t["start"], t["end"], t["text"])
-            if utt_id in deepseek_utts:
-                t["text"] = deepseek_utts[utt_id]
-                t["words"] = None
-                t["deepseek_finalized"] = True
-            else:
-                t["deepseek_finalized"] = False
 
-    header = (
-        f"Lesson: {os.path.basename(lesson_dir)}\n"
-        f"Saved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
-    )
     try:
-        os.makedirs(lesson_dir, exist_ok=True)
-        with open(lesson_transcript_path(lesson_dir), "w", encoding="utf-8") as f:
-            transcript_text = header + build_transcript_text(turns) + "\n"
-            f.write(transcript_text)
-        sync_transcript_to_obsidian(lesson_dir, transcript_text)
-        # Raw Deepgram words saved to words.json (retains original lesson record contract)
-        with open(os.path.join(lesson_dir, "words.json"), "w", encoding="utf-8") as f:
-            json.dump({"version": 2, "words": raw_dg}, f, ensure_ascii=False)
-        # Derived consensus words saved to words_consensus.json
-        if consensus_words:
-            with open(os.path.join(lesson_dir, "words_consensus.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": consensus_words}, f, ensure_ascii=False)
-        # Raw Gladia words saved to words_gladia.json
-        if raw_gl:
-            with open(os.path.join(lesson_dir, "words_gladia.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": raw_gl}, f, ensure_ascii=False)
-        # Raw AssemblyAI words saved to words_assemblyai.json
-        if raw_aai:
-            with open(os.path.join(lesson_dir, "words_assemblyai.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": raw_aai}, f, ensure_ascii=False)
-        feedback = st.session_state.get("live_feedback") or {}
-        if feedback:
-            with open(os.path.join(lesson_dir, "live_feedback.json"), "w", encoding="utf-8") as f:
-                json.dump({
-                    "version": 2,
-                    "feedback": feedback,
-                    "windows": st.session_state.get("live_feedback_windows") or [],
-                }, f, ensure_ascii=False)
-        deepseek_utts = st.session_state.get("deepseek_utterances") or {}
-        if deepseek_utts:
-            with open(os.path.join(lesson_dir, "deepseek_utterances.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 1, "utterances": deepseek_utts}, f, ensure_ascii=False)
+        result = transcript_persistence.publish_transcript_snapshot(
+            lesson_dir, raw_dg=snapshot["raw_dg"], consensus_words=snapshot["consensus_words"],
+            raw_gl=snapshot["raw_gl"], raw_aai=snapshot["raw_aai"],
+            transcript_text=transcript_persistence.format_transcript(snapshot["turns"]),
+            lesson_id=session.lesson_id if session else "",
+            segments=snapshot.get("segments", []), audio_clock_s=snapshot.get("audio_clock"),
+            observed_ns=snapshot.get("observed_ns"),
+        )
+        if result["skipped"]:
+            return
         st.session_state.autosave_last_at = now
         st.session_state.autosave_last_clock = datetime.now().strftime("%H:%M:%S")
-    except Exception as e:
-        log_event("autosave_error", error=str(e), lesson_dir=lesson_dir)
+        st.session_state.transcript_save_error = ""
+    except Exception as exc:
+        st.session_state.transcript_save_error = "Canonical transcript save failed."
+        log_event("autosave_error", error_type=type(exc).__name__, lesson_dir=lesson_dir)
+        return
+
+    try:
+        transcript_persistence.export_canonical_files(lesson_dir, result["snapshot"], sync=sync_transcript_to_obsidian)
+        feedback = st.session_state.get("live_feedback") or {}
+        if feedback:
+            transcript_persistence.atomic_write_json(os.path.join(lesson_dir, "live_feedback.json"), {
+                "version": 2, "feedback": feedback, "windows": st.session_state.get("live_feedback_windows") or [],
+            })
+        refined = st.session_state.get("deepseek_utterances") or {}
+        if refined:
+            transcript_persistence.atomic_write_json(os.path.join(lesson_dir, "deepseek_utterances.json"), {
+                "version": 1, "utterances": refined,
+            })
+            refined_turns = [dict(turn, text=refined.get(
+                make_utterance_key(turn["source"], turn["start"], turn["end"], turn["text"]), turn["text"]
+            )) for turn in snapshot["turns"]]
+            transcript_persistence.atomic_write_text(
+                os.path.join(lesson_dir, "transcript_refined.txt"),
+                f"Variant: legacy DeepSeek refinement\nSource canonical revision: {result['revision']}\n\n"
+                + transcript_persistence.format_transcript(refined_turns),
+            )
+    except Exception as exc:
+        st.session_state.transcript_save_error = "Transcript saved. An export failed."
+        log_event("transcript_export_error", error_type=type(exc).__name__, lesson_dir=lesson_dir)
 
 
 def ensure_lesson_dir(reason):
@@ -1140,7 +1137,7 @@ def lesson_recording_status():
     return seconds, megabytes
 
 
-def save_lesson_audio(audio_payload):
+def save_lesson_audio(audio_payload, lesson_dir=None):
     """Write the whole-lesson compressed audio delivered by the recorder.
 
     This is the only moment the browser ever hands the recording over, so it is
@@ -1150,7 +1147,7 @@ def save_lesson_audio(audio_payload):
     """
     if not isinstance(audio_payload, dict) or not audio_payload:
         return []
-    lesson_dir = ensure_lesson_dir("lesson_ended_audio")
+    lesson_dir = lesson_dir or ensure_lesson_dir("lesson_ended_audio")
     saved = []
     os.makedirs(lesson_dir, exist_ok=True)
     for source, entry in audio_payload.items():
@@ -1163,8 +1160,7 @@ def save_lesson_audio(audio_payload):
         ext = MIME_EXTENSIONS.get(mime, ".webm")
         path = os.path.join(lesson_dir, f"{source}{ext}")
         try:
-            with open(path, "wb") as f:
-                f.write(base64.b64decode(b64))
+            transcript_persistence.atomic_write_bytes(path, base64.b64decode(b64, validate=True))
             saved.append(path)
             log_event("lesson_audio_saved", path=path, bytes=os.path.getsize(path))
         except Exception as e:
@@ -1212,10 +1208,12 @@ def list_lesson_audio():
     """
     if not os.path.isdir(AUDIO_DIR):
         return []
+    active = live_runtime.get_active_session()
+    active_dir = os.path.realpath(active.lesson_dir) if active else None
     lesson_files = [
         entry["tracks"]["student"]
         for entry in lesson_library.list_lessons(AUDIO_DIR)
-        if entry["tracks"].get("student")
+        if entry["tracks"].get("student") and os.path.realpath(entry["dir"]) != active_dir
     ]
     legacy_files = []
     for name in os.listdir(AUDIO_DIR):
@@ -1436,50 +1434,26 @@ def run_deepgram_prerecorded(audio_path, source):
     return payload, words
 
 
-def _backup_existing(path):
-    """Move a file aside instead of overwriting it.
-
-    A live words.json is the record of a lesson that really was streamed; it
-    cannot be reproduced, so a re-transcription never destroys it.
-    """
-    if not os.path.exists(path):
-        return
-    stem, ext = os.path.splitext(path)
-    backup = f"{stem}.previous{ext}"
-    try:
-        os.replace(path, backup)
-        log_event("lesson_file_backed_up", path=backup)
-    except OSError as e:
-        log_event("lesson_file_backup_error", path=path, error=str(e))
-
-
 def write_prerecorded_lesson(lesson_dir, words, raw_by_source):
-    """Write words.json / transcript.txt in exactly the live path's format."""
+    """Keep batch output separate from the canonical recording."""
     os.makedirs(lesson_dir, exist_ok=True)
-    words_path = os.path.join(lesson_dir, "words.json")
-    transcript_path = lesson_transcript_path(lesson_dir)
-    _backup_existing(words_path)
-    _backup_existing(transcript_path)
-    with open(words_path, "w", encoding="utf-8") as f:
-        json.dump(
-            {"version": 2, "origin": "deepgram_prerecorded", "words": words},
-            f, ensure_ascii=False,
-        )
-    header = (
-        f"Lesson: {os.path.basename(lesson_dir)}\n"
-        f"Transcribed: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} "
-        f"(Deepgram {DEEPGRAM_DEFAULT_MODEL}, pre-recorded)\n\n"
-    )
-    with open(transcript_path, "w", encoding="utf-8") as f:
-        transcript_text = header + build_transcript_text(group_turns(words)) + "\n"
-        f.write(transcript_text)
-    sync_transcript_to_obsidian(lesson_dir, transcript_text)
-    # Kept whole: the raw reply carries per-word detail the app does not read
-    # today, and re-running costs another pass over the audio.
-    for source, payload in raw_by_source.items():
-        raw_path = os.path.join(lesson_dir, f"{source}.deepgram.json")
-        with open(raw_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+    revision = uuid.uuid4().hex
+    payload = {"version": 2, "variant": "deepgram_batch", "revision": revision, "words": words}
+    text = f"Variant: Deepgram batch\nRevision: {revision}\n\n" + transcript_persistence.format_transcript(group_turns(words))
+    transcript_persistence.atomic_write_json(os.path.join(lesson_dir, "words_batch.json"), payload)
+    transcript_persistence.atomic_write_text(os.path.join(lesson_dir, "transcript_batch.txt"), text)
+    # Older consumers expect these names on an uploaded lesson with no
+    # transcript. Preserve existing canonical/legacy files on a re-run.
+    for name, write, value in (
+        ("words.json", transcript_persistence.atomic_write_json, payload),
+        ("transcript.txt", transcript_persistence.atomic_write_text, text),
+    ):
+        path = os.path.join(lesson_dir, name)
+        if not os.path.exists(path):
+            write(path, value)
+    for source, raw in raw_by_source.items():
+        transcript_persistence.atomic_write_json(os.path.join(lesson_dir, f"{source}.batch.deepgram.json"), raw)
+    return revision
 
 
 def run_gladia_prerecorded(audio_path, source):
@@ -1571,7 +1545,7 @@ def run_assemblyai_prerecorded(audio_path, source):
     return words
 
 
-def run_deepgram_batch_job(lesson_dir, tracks):
+def run_deepgram_batch_job(lesson_dir, tracks, cancelled=None):
     """Background job body; returns a plain dict for the polling loop.
 
     Runs off the script thread, so it touches no session_state — the poller
@@ -1581,6 +1555,8 @@ def run_deepgram_batch_job(lesson_dir, tracks):
         words_by_source = {}
         raw_by_source = {}
         for source in ("student", "teacher"):
+            if cancelled and cancelled.is_set():
+                return {"ok": False, "error": "Cancelled"}
             path = tracks.get(source)
             if not path or not os.path.exists(path):
                 continue
@@ -1594,91 +1570,81 @@ def run_deepgram_batch_job(lesson_dir, tracks):
         if not words:
             return {"ok": False, "lesson_dir": lesson_dir,
                     "error": "Deepgram returned no words for this lesson's audio."}
-        write_prerecorded_lesson(lesson_dir, words, raw_by_source)
+        if cancelled and cancelled.is_set():
+            return {"ok": False, "error": "Cancelled"}
+        revision = write_prerecorded_lesson(lesson_dir, words, raw_by_source)
         return {
             "ok": True,
-            "lesson_dir": lesson_dir,
+            "lesson_dir": lesson_dir, "words": words, "revision": revision,
             "counts": {source: len(w) for source, w in words_by_source.items()},
         }
     except Exception as e:
         return {"ok": False, "lesson_dir": lesson_dir, "error": str(e)}
 
 
-def _update_job_status(lesson_dir, msg):
+def _update_job_status(lesson_dir, msg, job_id=None):
     try:
-        with open(os.path.join(lesson_dir, "status.txt"), "w", encoding="utf-8") as f:
-            f.write(msg)
-    except Exception:
+        name = f"status-{job_id}.txt" if job_id else "status.txt"
+        transcript_persistence.atomic_write_text(os.path.join(lesson_dir, name), msg)
+    except OSError:
         pass
 
-def run_full_pipeline_job(lesson_dir, tracks):
-    try:
-        _update_job_status(lesson_dir, "Step 1/5: Running Deepgram batch transcription...")
-        dg_res = run_deepgram_batch_job(lesson_dir, tracks)
-        if not dg_res.get("ok"):
-            return {"ok": False, "error": f"Deepgram failed: {dg_res.get('error')}"}
 
+def run_full_pipeline_job(lesson_dir, tracks, cancelled=None, job_id=None):
+    try:
+        def status(message):
+            _update_job_status(lesson_dir, message, job_id)
+
+        status("Step 1/5: Running Deepgram batch transcription…")
+        dg_res = run_deepgram_batch_job(lesson_dir, tracks, cancelled)
+        if not dg_res.get("ok"):
+            return {"ok": False, "error": dg_res.get("error")}
+
+        dg_words = dg_res["words"]
         gl_words = []
         aai_words = []
-        
         for source in ("student", "teacher"):
             path = tracks.get(source)
             if not path or not os.path.exists(path):
                 continue
-                
-            try:
-                _update_job_status(lesson_dir, f"Step 2/5: Running Gladia pre-recorded transcription for {source}...")
-                gl_w = run_gladia_prerecorded(path, source)
-                gl_words.extend(gl_w)
-            except Exception as e:
-                log_event("gladia_batch_error", error=str(e), source=source)
-                
-            try:
-                _update_job_status(lesson_dir, f"Step 3/5: Running AssemblyAI pre-recorded transcription for {source}...")
-                aai_w = run_assemblyai_prerecorded(path, source)
-                aai_words.extend(aai_w)
-            except Exception as e:
-                log_event("assemblyai_batch_error", error=str(e), source=source)
+            for index, name, worker, words in (
+                (2, "Gladia", run_gladia_prerecorded, gl_words),
+                (3, "AssemblyAI", run_assemblyai_prerecorded, aai_words),
+            ):
+                if cancelled and cancelled.is_set():
+                    return {"ok": False, "error": "Cancelled"}
+                status(f"Step {index}/5: Running {name} batch transcription for {source}…")
+                try:
+                    words.extend(worker(path, source))
+                except Exception as exc:
+                    log_event("pipeline_provider_error", provider=name, error_type=type(exc).__name__)
 
-                
-        if gl_words:
-            gl_words.sort(key=lambda w: w["start"])
-            with open(os.path.join(lesson_dir, "words_gladia.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": gl_words}, f, ensure_ascii=False)
-                
-        if aai_words:
-            aai_words.sort(key=lambda w: w["start"])
-            with open(os.path.join(lesson_dir, "words_assemblyai.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": aai_words}, f, ensure_ascii=False)
-
-        # Generate consensus
-        _update_job_status(lesson_dir, "Step 4/5: Generating multi-provider consensus...")
-        dg_words = load_lesson_words(lesson_dir)
-        if dg_words:
-            max_end = max((w.get("end", 0.0) for w in dg_words), default=0.0)
-            consensus = build_consensus_words(
-                dg_words=dg_words,
-                gl_words=gl_words,
-                aai_words=aai_words,
-                source="student",  # Fallback source
-                gladia_active=bool(gl_words),
-                assemblyai_active=bool(aai_words),
-                audio_clock=max_end + 10.0
-            )
-            with open(os.path.join(lesson_dir, "words_consensus.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": consensus}, f, ensure_ascii=False)
-
+        status("Step 4/5: Generating multi-provider consensus…")
+        consensus = build_consensus_words(
+            dg_words=dg_words, gl_words=gl_words, aai_words=aai_words, source="student",
+            gladia_active=bool(gl_words), assemblyai_active=bool(aai_words),
+            audio_clock=max((w.get("end", 0.0) for w in dg_words), default=0.0) + 10,
+        )
+        revision = job_id or uuid.uuid4().hex
+        metadata = {"version": 2, "variant": "full_pipeline", "revision": revision, "batch_revision": dg_res["revision"]}
+        views = {"deepgram_live": dg_words, "gladia_live": gl_words, "assemblyai_live": aai_words, "live_consensus": consensus}
+        transcript_persistence.atomic_write_json(os.path.join(lesson_dir, "words_full_pipeline.json"), {
+            **metadata, "words": consensus, "viewpoints": views,
+        })
+        transcript_persistence.atomic_write_text(os.path.join(lesson_dir, "transcript_full_pipeline.txt"),
+            f"Variant: Full pipeline consensus\nRevision: {revision}\n\n" + transcript_persistence.format_transcript(group_turns(consensus)))
         selected = tracks.get("student") or tracks.get("teacher")
         if selected:
-            _update_job_status(lesson_dir, "Step 5/5: Running DeepSeek synthesis...")
-            ds_res = run_deepseek_job(lesson_dir, selected)
-            if isinstance(ds_res, dict) and not ds_res.get("ok"):
-                return {"ok": False, "error": f"DeepSeek failed: {ds_res.get('error')}"}
-                
-        _update_job_status(lesson_dir, "Complete.")
-        return {"ok": True, "lesson_dir": lesson_dir, "counts": dg_res.get("counts")}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+            if cancelled and cancelled.is_set():
+                return {"ok": False, "error": "Cancelled"}
+            status("Step 5/5: Running DeepSeek synthesis…")
+            result = run_deepseek_job(lesson_dir, selected, views=views, source_revision=revision, cancelled=cancelled)
+            if not result.get("ok"):
+                return {"ok": False, "error": result.get("error") or "DeepSeek failed"}
+        status("Complete.")
+        return {"ok": True, "lesson_dir": lesson_dir, "audio_path": selected, "revision": revision}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 # ---------------------------------------------------------------------------
@@ -1717,11 +1683,13 @@ def build_deepgram_confidence_transcript(words):
     return "\n".join(lines) + "\n\n" + "\n\n".join(body)
 
 
-def build_synthesis_bundle(lesson_dir, audio_path):
+def build_synthesis_bundle(lesson_dir, audio_path, views=None):
     """One JSON with every available ASR viewpoint, ready to hand to an LLM."""
     viewpoints = []
-    # 1. Raw Deepgram viewpoint (words.json)
-    dg_words = load_lesson_words(lesson_dir) if lesson_dir else []
+    captured = transcript_persistence.load_committed_transcript_snapshot(lesson_dir) if lesson_dir else {}
+    provided = views is not None
+    views = views or {}
+    dg_words = views.get("deepgram_live", []) if provided else captured.get("words", [])
     if dg_words:
         viewpoints.append({
             "id": "deepgram_live",
@@ -1750,12 +1718,9 @@ def build_synthesis_bundle(lesson_dir, audio_path):
 
     # 2. Raw Gladia viewpoint (words_gladia.json)
     if lesson_dir:
-        gl_path = os.path.join(lesson_dir, "words_gladia.json")
-        if os.path.exists(gl_path):
+        gl_words = views.get("gladia_live", []) if provided else captured.get("words_gladia", [])
+        if gl_words:
             try:
-                with open(gl_path, "r", encoding="utf-8") as f:
-                    gl_payload = json.load(f)
-                gl_words = gl_payload.get("words", []) if isinstance(gl_payload, dict) else gl_payload
                 if gl_words:
                     viewpoints.append({
                         "id": "gladia_live",
@@ -1786,12 +1751,9 @@ def build_synthesis_bundle(lesson_dir, audio_path):
 
     # 3. Raw AssemblyAI viewpoint (words_assemblyai.json)
     if lesson_dir:
-        aai_path = os.path.join(lesson_dir, "words_assemblyai.json")
-        if os.path.exists(aai_path):
+        aai_words = views.get("assemblyai_live", []) if provided else captured.get("words_assemblyai", [])
+        if aai_words:
             try:
-                with open(aai_path, "r", encoding="utf-8") as f:
-                    aai_payload = json.load(f)
-                aai_words = aai_payload.get("words", []) if isinstance(aai_payload, dict) else aai_payload
                 if aai_words:
                     viewpoints.append({
                         "id": "assemblyai_live",
@@ -1822,12 +1784,9 @@ def build_synthesis_bundle(lesson_dir, audio_path):
 
     # 4. Derived Live Consensus viewpoint (words_consensus.json)
     if lesson_dir:
-        con_path = os.path.join(lesson_dir, "words_consensus.json")
-        if os.path.exists(con_path):
+        con_words = views.get("live_consensus", []) if provided else captured.get("words_consensus", [])
+        if con_words:
             try:
-                with open(con_path, "r", encoding="utf-8") as f:
-                    con_payload = json.load(f)
-                con_words = con_payload.get("words", []) if isinstance(con_payload, dict) else con_payload
                 if con_words:
                     viewpoints.append({
                         "id": "live_consensus",
@@ -1932,13 +1891,8 @@ def run_replicate_job(audio_path):
     """Background job body; returns a plain dict for the polling loop."""
     try:
         output, transcript = run_replicate_transcription(audio_path)
-        try:
-            with open(replicate_json_path(audio_path), "w", encoding="utf-8") as f:
-                json.dump(output, f, ensure_ascii=False, indent=2, default=str)
-            with open(replicate_transcript_path(audio_path), "w", encoding="utf-8") as f:
-                f.write(transcript + "\n")
-        except Exception as e:
-            log_event("replicate_save_error", error=str(e))
+        transcript_persistence.atomic_write_json(replicate_json_path(audio_path), output, indent=2, default=str)
+        transcript_persistence.atomic_write_text(replicate_transcript_path(audio_path), transcript + "\n")
         return {"ok": True, "audio_path": audio_path, "transcript": transcript}
     except Exception as e:
         return {"ok": False, "audio_path": audio_path, "error": str(e)}
@@ -2065,23 +2019,25 @@ def synthesis_transcript_path(audio_path):
     return f"{os.path.splitext(audio_path)[0]}.synthesis.txt"
 
 
-def run_deepseek_job(lesson_dir, audio_path):
+def run_deepseek_job(lesson_dir, audio_path, *, views=None, source_revision=None, cancelled=None):
     """Background job body; returns a plain dict for the polling loop."""
     try:
-        bundle = build_synthesis_bundle(lesson_dir, audio_path)
+        bundle = build_synthesis_bundle(lesson_dir, audio_path, views=views)
         if not bundle:
             return {
                 "ok": False,
                 "audio_path": audio_path,
                 "error": "No ASR viewpoints available to synthesize yet.",
             }
+        if cancelled and cancelled.is_set():
+            return {"ok": False, "audio_path": audio_path, "error": "Cancelled"}
         transcript = run_deepseek_synthesis(bundle)
-        try:
-            with open(synthesis_transcript_path(audio_path), "w", encoding="utf-8") as f:
-                f.write(transcript + "\n")
-        except Exception as e:
-            log_event("deepseek_save_error", error=str(e))
-        return {"ok": True, "audio_path": audio_path, "transcript": transcript}
+        revision = source_revision or transcript_persistence.read_committed_revision(lesson_dir).get("revision", "legacy")
+        if cancelled and cancelled.is_set():
+            return {"ok": False, "audio_path": audio_path, "error": "Cancelled"}
+        text = f"Variant: DeepSeek synthesis\nSource revision: {revision}\n\n{transcript}\n"
+        transcript_persistence.atomic_write_text(synthesis_transcript_path(audio_path), text)
+        return {"ok": True, "audio_path": audio_path, "transcript": text}
     except Exception as e:
         return {"ok": False, "audio_path": audio_path, "error": str(e)}
 
@@ -2173,8 +2129,7 @@ def persist_live_feedback_prompt():
                 if f.read().strip() == prompt:
                     return
         os.makedirs(os.path.dirname(LIVE_FEEDBACK_PROMPT_PATH), exist_ok=True)
-        with open(LIVE_FEEDBACK_PROMPT_PATH, "w", encoding="utf-8") as f:
-            f.write(prompt)
+        transcript_persistence.atomic_write_text(LIVE_FEEDBACK_PROMPT_PATH, prompt)
         log_event("live_feedback_prompt_saved", chars=len(prompt))
     except Exception as e:
         log_event("live_feedback_prompt_save_error", error=str(e))
@@ -2356,9 +2311,58 @@ def live_feedback_client(api_key):
     return live_runtime.openai_client(api_key, DEEPSEEK_BASE_URL, LIVE_FEEDBACK_TIMEOUT_S)
 
 
-def run_live_feedback_job(sentence_id, system_prompt, model, payload, run_id=None):
+def _paid_lesson_key():
+    capture = st.session_state.get("capture_ref") or {}
+    lesson = st.session_state.get("lesson_dir")
+    return capture.get("lesson_id") or (os.path.abspath(lesson) if lesson else "")
+
+
+def _authorize_paid_work(kind):
+    scopes = st.session_state.setdefault("paid_work", {})
+    _revoke_paid_work(kind)
+    target = _paid_lesson_key()
+    if not target:
+        return None
+    capture = None
+    if kind in ("live_feedback", "utterances"):
+        capture = live_runtime.capture_from_event(st.session_state.get("capture_ref") or {})
+        if capture is None:
+            return None
+    scope = live_runtime.PaidDispatchScope(target, capture)
+    if not scope.allows_dispatch():
+        return None
+    scopes[kind] = scope
+    return scope
+
+
+def _revoke_paid_work(kind):
+    scope = (st.session_state.get("paid_work") or {}).pop(kind, None)
+    if scope:
+        scope.revoke()
+
+
+def _paid_authorization(kind):
+    scope = (st.session_state.get("paid_work") or {}).get(kind)
+    if scope and not scope.revoked and scope.lesson == _paid_lesson_key():
+        return scope
+    return None
+
+
+def _paid_request_allowed(scope):
+    return bool(scope and scope.allows_dispatch())
+
+
+def _cancel_paid_futures(key):
+    for future in (st.session_state.get(key) or {}).values():
+        future.cancel()
+    st.session_state[key] = {}
+
+
+def run_live_feedback_job(sentence_id, system_prompt, model, payload, run_id=None, authorization=None):
     """Background job body. Pure: returns a plain dict, never touches st.*."""
     api_key = deepseek_api_key()
+    if not _paid_request_allowed(authorization):
+        return {"id": sentence_id, "ok": False, "cancelled": True, "run_id": run_id}
     if not api_key:
         return {"id": sentence_id, "ok": False, "error": "DEEPSEEK_API_KEY not set.", "run_id": run_id}
     try:
@@ -2368,7 +2372,8 @@ def run_live_feedback_job(sentence_id, system_prompt, model, payload, run_id=Non
     log_event("live_feedback_call_attempt", sentence_id=sentence_id, model=model,
               words=len(payload.get("sentence", "").split()), run_id=run_id)
     try:
-        response = client.chat.completions.create(
+        response = authorization.dispatch(
+            client.chat.completions.create,
             model=model,
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -2384,9 +2389,11 @@ def run_live_feedback_job(sentence_id, system_prompt, model, payload, run_id=Non
             response.choices[0].message.content, sentence=payload.get("sentence")
         )
     except Exception as e:
+        if isinstance(e, live_runtime.PaidDispatchCancelled) or isinstance(e.__cause__, live_runtime.PaidDispatchCancelled):
+            return {"id": sentence_id, "ok": False, "cancelled": True, "run_id": run_id}
         message = str(e)
         log_event("live_feedback_call_error", sentence_id=sentence_id,
-                  error=message, error_type=type(e).__name__, run_id=run_id)
+                  error_type=type(e).__name__, run_id=run_id)
         lowered = message.lower()
         if "401" in message or "authentication" in lowered or "invalid api key" in lowered:
             message = "DeepSeek authentication failed. Check DEEPSEEK_API_KEY."
@@ -2434,9 +2441,11 @@ def drain_live_feedback():
             _record_live_feedback_failure(sentence_id, str(e))
             continue
 
-        # If a specific run token is expected, reject stale results from older runs
+        if result.get("cancelled"):
+            continue
         res_run_id = result.get("run_id")
-        if active_run_id and res_run_id and res_run_id != active_run_id:
+        scope = _paid_authorization("retrospective" if res_run_id else "live_feedback")
+        if not scope or (res_run_id and res_run_id != active_run_id):
             continue
 
         # Retrospective run handling
@@ -2448,10 +2457,9 @@ def drain_live_feedback():
             if accepted:
                 st.session_state.retrospective_run = updated_snapshot
                 st.session_state.live_feedback = dict(updated_snapshot.get("feedback") or {})
-                if updated_snapshot.get("is_complete"):
-                    lesson_dir = st.session_state.get("lesson_dir")
-                    if lesson_dir:
-                        atomic_save_feedback(lesson_dir, updated_snapshot, st.session_state.get("live_feedback_windows"))
+                lesson_dir = st.session_state.get("lesson_dir")
+                if lesson_dir:
+                    atomic_save_feedback(lesson_dir, updated_snapshot, st.session_state.get("live_feedback_windows"))
                 continue
 
         # Live streaming handling
@@ -2476,7 +2484,8 @@ def dispatch_retrospective_queue():
     if not snapshot or snapshot.get("is_complete"):
         return
     active_run_id = st.session_state.get("live_feedback_run_id")
-    if not active_run_id or snapshot.get("run_id") != active_run_id:
+    scope = _paid_authorization("retrospective")
+    if not scope or not active_run_id or snapshot.get("run_id") != active_run_id:
         return
     if not deepseek_api_key():
         return
@@ -2495,17 +2504,16 @@ def dispatch_retrospective_queue():
         if status in ("pending", "retry"):
             payload = item["payload"]
             futures[sentence_id] = LIVE_FEEDBACK_EXECUTOR.submit(
-                run_live_feedback_job, sentence_id, system_prompt, model, payload, active_run_id
+                run_live_feedback_job, sentence_id, system_prompt, model, payload, active_run_id, scope
             )
             st.session_state.live_feedback_calls += 1
 
 
 def trigger_reanalyse_all():
     """Trigger sentence-by-sentence retrospective analysis of the current lesson."""
-    if st.session_state.lesson_state == "recording":
+    if _is_recording_or_paused() or not deepseek_api_key() or not _paid_lesson_key():
         return
-    if not deepseek_api_key():
-        return
+    _revoke_paid_work("retrospective")
 
     # Cancel any previous in-flight futures so executor workers are not saturated
     for fut in list(st.session_state.get("live_feedback_futures", {}).values()):
@@ -2522,7 +2530,7 @@ def trigger_reanalyse_all():
     if not words:
         return
     turns = group_turns(words)
-    prompt = (st.session_state.get("live_feedback_prompt") or "").strip() or DEFAULT_LIVE_FEEDBACK_PROMPT
+    prompt = (st.session_state.get("saved_live_feedback_prompt") or "").strip() or DEFAULT_LIVE_FEEDBACK_PROMPT
     snapshot = create_retrospective_snapshot(
         words=words,
         turns=turns,
@@ -2539,12 +2547,19 @@ def trigger_reanalyse_all():
     st.session_state.live_feedback_run_id = run_id
     st.session_state.live_feedback = dict(snapshot.get("feedback") or {})
     st.session_state.live_feedback_windows = [[0.0, None]]
-    st.session_state.live_feedback_on = True
-    st.session_state.live_feedback_switch = True
-    st.session_state.live_feedback_was_on = True
     st.session_state.live_feedback_calls = 0
     st.session_state.live_feedback_errors = 0
+    atomic_save_feedback(st.session_state.lesson_dir, snapshot, st.session_state.live_feedback_windows)
+    _authorize_paid_work("retrospective")
     dispatch_retrospective_queue()
+
+
+def resume_retrospective():
+    snapshot = st.session_state.get("retrospective_run")
+    if snapshot and not snapshot.get("is_complete") and not _is_recording_or_paused() and deepseek_api_key():
+        _authorize_paid_work("retrospective")
+        st.session_state.live_feedback_run_id = snapshot.get("run_id")
+        dispatch_retrospective_queue()
 
 
 def live_feedback_is_on():
@@ -2562,8 +2577,15 @@ def live_feedback_is_on():
 
 
 def mirror_live_feedback_switch():
-    """Call in the main script body, immediately after drawing the toggle."""
-    st.session_state.live_feedback_switch = bool(st.session_state.get("live_feedback_on"))
+    enabled = bool(st.session_state.get("live_feedback_on"))
+    st.session_state.live_feedback_switch = enabled
+    if enabled and st.session_state.get("lesson_state") in ("recording", "paused"):
+        _authorize_paid_work("live_feedback")
+    else:
+        _revoke_paid_work("live_feedback")
+        if not _paid_authorization("retrospective"):
+            _cancel_paid_futures("live_feedback_futures")
+    sync_live_feedback_window(get_captured_audio_clock())
 
 
 def sync_live_feedback_window(now_audio):
@@ -2585,26 +2607,18 @@ def sync_live_feedback_window(now_audio):
 
 
 def dispatch_live_feedback(sentences, turns):
-    """Submit every un-analysed sentence spoken inside an armed window.
-
-    Deliberately NOT gated on the switch's current position. A sentence spoken
-    just before the switch went off only settles a few seconds later; it still
-    belongs to the window and must still be sent. Conversely nothing outside a
-    window is ever sent, however long the switch is on afterwards.
-    """
-    if not deepseek_api_key():
+    """Submit settled speech inside the explicitly authorized lesson window."""
+    scope = _paid_authorization("live_feedback")
+    if not _paid_request_allowed(scope) or not live_feedback_is_on() or not deepseek_api_key():
         return
-    # A loaded lesson is a record, not a live one. Its saved results are shown,
-    # but nothing is re-sent: otherwise opening an old lesson would silently
-    # spend a call on every sentence that was never analysed at the time.
-    if st.session_state.get("lesson_loaded"):
+    if st.session_state.get("lesson_loaded") or st.session_state.get("lesson_state") != "recording":
         return
     windows = st.session_state.live_feedback_windows
     if not windows:
         return
     cache = st.session_state.live_feedback
     futures = st.session_state.live_feedback_futures
-    prompt = st.session_state.get("live_feedback_prompt") or DEFAULT_LIVE_FEEDBACK_PROMPT
+    prompt = st.session_state.get("saved_live_feedback_prompt") or DEFAULT_LIVE_FEEDBACK_PROMPT
     armed = [s for s in sentences if in_feedback_window(s, windows)]
     for sentence in sorted(armed, key=lambda s: s["start"], reverse=True):
         if len(futures) >= LIVE_FEEDBACK_MAX_INFLIGHT:
@@ -2627,7 +2641,7 @@ def dispatch_live_feedback(sentences, turns):
             continue
         payload = build_live_feedback_payload(sentence, turns)
         futures[sentence_id] = LIVE_FEEDBACK_EXECUTOR.submit(
-            run_live_feedback_job, sentence_id, prompt, DEEPSEEK_LIVE_MODEL, payload
+            run_live_feedback_job, sentence_id, prompt, DEEPSEEK_LIVE_MODEL, payload, None, scope
         )
         st.session_state.live_feedback_calls += 1
 
@@ -2668,8 +2682,13 @@ def live_feedback_counts():
 
 
 def mirror_deepseek_consensus_switch():
-    if "deepseek_consensus_on" in st.session_state:
-        st.session_state.deepseek_consensus_switch = bool(st.session_state.deepseek_consensus_on)
+    enabled = bool(st.session_state.get("deepseek_consensus_on"))
+    st.session_state.deepseek_consensus_switch = enabled
+    if enabled and st.session_state.get("lesson_state") in ("recording", "paused"):
+        _authorize_paid_work("utterances")
+    else:
+        _revoke_paid_work("utterances")
+        _cancel_paid_futures("deepseek_utterance_futures")
 
 
 def deepseek_consensus_is_on():
@@ -2686,8 +2705,12 @@ def drain_deepseek_utterances():
             continue
         try:
             res = future.result()
-            if res.get("ok") and res.get("utterance"):
-                cache[utt_id] = res["utterance"]
+            if _paid_authorization("utterances"):
+                if res.get("ok") and res.get("utterance"):
+                    cache[utt_id] = res["utterance"]
+                elif not res.get("cancelled"):
+                    failures = st.session_state.setdefault("utterance_failures", {})
+                    failures[utt_id] = failures.get(utt_id, 0) + 1
         except Exception as e:
             log_event("deepseek_utterance_drain_error", id=utt_id, error=str(e))
     st.session_state.deepseek_utterances = cache
@@ -2695,7 +2718,9 @@ def drain_deepseek_utterances():
 
 def dispatch_deepseek_utterances(turns, dg_words, gl_words, aai_words, now_audio=0.0, real_silence_s=0.0):
     """Submit settled turns to DeepSeek for utterance determination."""
-    if not deepseek_consensus_is_on():
+    scope = _paid_authorization("utterances")
+    if (not _paid_request_allowed(scope) or not deepseek_consensus_is_on() or st.session_state.get("lesson_loaded")
+            or st.session_state.get("lesson_state") != "recording"):
         return
     api_key = deepseek_api_key()
     if not api_key:
@@ -2726,7 +2751,9 @@ def dispatch_deepseek_utterances(turns, dg_words, gl_words, aai_words, now_audio
             continue
             
         utt_id = make_utterance_key(turn["source"], turn["start"], turn["end"], turn["text"])
-        if utt_id in cache or utt_id in futures:
+        if utt_id in cache or utt_id in futures or (
+            (st.session_state.get("utterance_failures") or {}).get(utt_id, 0) >= LIVE_FEEDBACK_MAX_ATTEMPTS
+        ):
             continue
             
         has_uncertainty = any(w.get("status") == "uncertain" for w in turn.get("words", []))
@@ -2734,16 +2761,41 @@ def dispatch_deepseek_utterances(turns, dg_words, gl_words, aai_words, now_audio
             cache[utt_id] = turn["text"]
             continue
 
-        if len(futures) >= 5:
+        if len(futures) >= 5 or st.session_state.get("utterance_calls", 0) >= LIVE_FEEDBACK_MAX_CALLS_PER_LESSON:
             break
             
         payload = build_utterance_candidates_payload(turn, dg_words, gl_words, aai_words)
-        futures[utt_id] = BACKGROUND_EXECUTOR.submit(
-            run_deepseek_utterance_job, utt_id, client, payload, DEEPSEEK_UTTERANCE_MODEL
+        futures[utt_id] = LIVE_FEEDBACK_EXECUTOR.submit(
+            _run_authorized_utterance, scope, utt_id, client, payload
         )
+        st.session_state.utterance_calls = st.session_state.get("utterance_calls", 0) + 1
+
+
+def _run_authorized_utterance(scope, utterance_id, client, payload):
+    try:
+        result = scope.dispatch(
+            run_deepseek_utterance_job, utt_id=utterance_id, client=client,
+            payload=payload, model=DEEPSEEK_UTTERANCE_MODEL,
+        )
+    except live_runtime.PaidDispatchCancelled:
+        return {"ok": False, "cancelled": True}
+    if not result.get("ok") and not scope.allows_dispatch():
+        return {"ok": False, "cancelled": True}
+    return result
 
 
 def reset_live_feedback():
+    for kind in ("live_feedback", "utterances", "retrospective"):
+        _revoke_paid_work(kind)
+    _cancel_paid_futures("live_feedback_futures")
+    _cancel_paid_futures("deepseek_utterance_futures")
+    for widget in ("live_feedback_on", "deepseek_consensus_on"):
+        if widget in st.session_state:
+            st.session_state[widget] = False
+    st.session_state.live_feedback_switch = False
+    st.session_state.deepseek_consensus_switch = False
+    st.session_state.utterance_calls = 0
+    st.session_state.utterance_failures = {}
     st.session_state.live_feedback = {}
     st.session_state.live_feedback_futures = {}
     st.session_state.live_feedback_windows = []
@@ -2772,10 +2824,11 @@ def init_session_state():
         "inspection_snapshot_cache": None,
         "cached_lessons_list": None,
         "full_pipeline_last_status": "",
-        "deferred_completed_job": None,
+        "recording_busy": live_runtime.get_active_session() is not None,
         "lesson_context_bound_key": None,
-        "lesson_context_draft_focus": [],
-        "lesson_context_draft_objective": "",
+        "lesson_context_drafts": {},
+        "recording_finalization": None,
+        "transcript_save_error": "",
         "active_lesson_focus": [],
         "active_lesson_objective": "",
         "lesson_context_cache": {},
@@ -2836,8 +2889,6 @@ def init_session_state():
         st.session_state.saved_live_feedback_prompt = (
             st.session_state.get("live_feedback_prompt") or load_persisted_live_feedback_prompt()
         )
-    if "live_feedback_prompt" not in st.session_state:
-        st.session_state.live_feedback_prompt = st.session_state.saved_live_feedback_prompt
     # Preserve replay_harness.py initial overrides if it set transcript_filter or live_feedback_on before init.
     if "transcript_filter" in st.session_state and st.session_state.saved_transcript_filter == "Both":
         st.session_state.saved_transcript_filter = st.session_state.transcript_filter
@@ -2854,19 +2905,21 @@ def init_session_state():
     except Exception:
         pass
 
-    # Seamless re-attach if Streamlit session reconnected mid-lesson
-    active_session = live_runtime.get_active_session()
-    if active_session and active_session.state in ("recording", "paused"):
-        st.session_state.lesson_state = active_session.state
-        st.session_state.lesson_dir = active_session.lesson_dir
-        st.session_state.lesson_loaded = False
-        if active_session.student:
-            st.session_state.student_name = active_session.student
+    capture_ref = st.session_state.get("capture_ref")
+    if capture_ref:
+        active_session = live_runtime.capture_from_event(capture_ref)
+        ended_session = live_runtime.capture_from_event(capture_ref, closed=True)
+        if active_session:
+            st.session_state.lesson_state = active_session.state
+        elif ended_session:
+            st.session_state.lesson_state = "ended"
+
 
 
 def get_current_lesson_identity():
     active_session = live_runtime.get_active_session()
-    active_student = active_session.student if active_session else ""
+    lesson_dir = st.session_state.get("lesson_dir")
+    active_student = active_session.student if active_session and active_session.lesson_dir == lesson_dir else ""
     return live_workspace.resolve_lesson_identity(
         lesson_dir=st.session_state.get("lesson_dir"),
         lesson_state=st.session_state.get("lesson_state", "idle"),
@@ -2877,7 +2930,7 @@ def get_current_lesson_identity():
 
 
 def _lesson_context_widget_keys(identity):
-    key_source = "draft" if identity["is_draft"] else identity["lesson_key"]
+    key_source = identity["lesson_key"]
     digest = hashlib.sha1(key_source.encode("utf-8")).hexdigest()[:10]
     return f"ctx_focus_{digest}", f"ctx_obj_{digest}"
 
@@ -2885,14 +2938,12 @@ def _lesson_context_widget_keys(identity):
 def sync_lesson_context_for_identity(identity):
     """Synchronize active non-widget lesson context values with the active lesson or draft."""
     if identity["is_draft"]:
-        if st.session_state.get("lesson_context_bound_key") != "draft":
-            st.session_state.active_lesson_focus = list(
-                st.session_state.get("lesson_context_draft_focus") or []
-            )
-            st.session_state.active_lesson_objective = (
-                st.session_state.get("lesson_context_draft_objective") or ""
-            )
-            st.session_state.lesson_context_bound_key = "draft"
+        if st.session_state.get("lesson_context_bound_key") != identity["lesson_key"]:
+            drafts = st.session_state.get("lesson_context_drafts") or {}
+            draft = drafts.get((identity.get("student") or "").casefold(), {})
+            st.session_state.active_lesson_focus = list(draft.get("focus") or [])
+            st.session_state.active_lesson_objective = draft.get("objective") or ""
+            st.session_state.lesson_context_bound_key = identity["lesson_key"]
         return
 
     if st.session_state.get("lesson_context_bound_key") != identity["lesson_key"]:
@@ -2905,14 +2956,16 @@ def sync_lesson_context_for_identity(identity):
 def on_lesson_context_changed(focus_key=None, obj_key=None):
     """Persist focus areas and objective edits for the current lesson (or update pre-recording draft)."""
     identity = get_current_lesson_identity()
-    expected_key = "draft" if identity["is_draft"] else identity["lesson_key"]
+    expected_key = identity["lesson_key"]
     if st.session_state.get("lesson_context_bound_key") != expected_key:
         # Ignore stale widget callbacks from a prior lesson or uninitialized render.
         return
 
     default_focus_key, default_obj_key = _lesson_context_widget_keys(identity)
-    fkey = focus_key or default_focus_key
-    okey = obj_key or default_obj_key
+    if (focus_key and focus_key != default_focus_key) or (obj_key and obj_key != default_obj_key):
+        return
+    fkey = default_focus_key
+    okey = default_obj_key
 
     raw_focus = st.session_state.get(fkey, st.session_state.get("active_lesson_focus", []))
     raw_objective = st.session_state.get(okey, st.session_state.get("active_lesson_objective", ""))
@@ -2923,8 +2976,9 @@ def on_lesson_context_changed(focus_key=None, obj_key=None):
     st.session_state.active_lesson_objective = objective
 
     if identity["is_draft"]:
-        st.session_state.lesson_context_draft_focus = list(focus)
-        st.session_state.lesson_context_draft_objective = objective
+        drafts = dict(st.session_state.get("lesson_context_drafts") or {})
+        drafts[(identity.get("student") or "").casefold()] = {"focus": list(focus), "objective": objective}
+        st.session_state.lesson_context_drafts = drafts
         return
 
     lesson_dir = identity.get("lesson_dir")
@@ -2993,137 +3047,79 @@ def handle_recorder_event(payload):
     event = payload.get("event")
 
     if event == "lesson_started":
-        st.session_state.lesson_state = "recording"
+        session = live_runtime.capture_from_event(payload)
+        if session is None or session.lesson_dir != payload.get("lesson_dir"):
+            return
+        if st.session_state.get("capture_ref", {}).get("lesson_id") == session.lesson_id:
+            return
+        st.session_state.capture_ref = {k: payload[k] for k in ("owner", "lesson_id", "generation")}
+        st.session_state.lesson_state = session.state
+        st.session_state.recording_finalization = None
         st.session_state.lesson_loaded = False
-        req_lesson_dir = payload.get("lesson_dir")
-        student_name = st.session_state.get("student_name") or payload.get("student") or ""
-        session = live_runtime.get_active_session()
-        if session and session.lesson_dir and os.path.isdir(session.lesson_dir):
-            st.session_state.lesson_dir = session.lesson_dir
-            if student_name and not session.student:
-                session.student = student_name
-            session.write_manifest()
-        elif req_lesson_dir and os.path.isdir(req_lesson_dir):
-            st.session_state.lesson_dir = req_lesson_dir
-        else:
-            st.session_state.lesson_dir = new_lesson_dir(student_name)
-
-        # Ensure lesson.json exists with student metadata and any pre-recording context draft
-        draft_focus = live_workspace.normalize_focus_areas(
-            st.session_state.get("lesson_context_draft_focus")
-        )
-        draft_objective = live_workspace.normalize_objective(
-            st.session_state.get("lesson_context_draft_objective")
-        )
+        st.session_state.lesson_dir = session.lesson_dir
+        student_key = session.student.casefold()
+        drafts = st.session_state.get("lesson_context_drafts") or {}
+        draft = drafts.pop(student_key, {})
+        focus = live_workspace.normalize_focus_areas(draft.get("focus"))
+        objective = live_workspace.normalize_objective(draft.get("objective"))
         try:
-            extra_meta = {"recorded": datetime.now().strftime("%Y-%m-%d %H:%M")}
-            if draft_focus:
-                extra_meta["focus_areas"] = draft_focus
-            if draft_objective:
-                extra_meta["objective"] = draft_objective
-            lesson_library.write_lesson_meta(
-                st.session_state.lesson_dir,
-                student=lesson_library.clean_student_name(student_name),
-                **extra_meta,
-            )
-        except Exception as e:
-            log_event("lesson_meta_write_error", lesson_dir=st.session_state.lesson_dir, error=str(e))
-
-        st.session_state.active_lesson_focus = list(draft_focus)
-        st.session_state.active_lesson_objective = draft_objective
-        st.session_state.lesson_context_draft_focus = []
-        st.session_state.lesson_context_draft_objective = ""
+            live_workspace.save_lesson_context_meta(session.lesson_dir, focus_areas=focus, objective=objective)
+        except Exception as exc:
+            log_event("lesson_meta_write_error", error_type=type(exc).__name__)
+        st.session_state.active_lesson_focus = focus
+        st.session_state.active_lesson_objective = objective
+        st.session_state.lesson_context_bound_key = get_current_lesson_identity()["lesson_key"]
         st.session_state.cached_lessons_list = None
-
         st.session_state.lesson_started_at = datetime.now(timezone.utc)
         st.session_state.lesson_active_seconds = 0
-        st.session_state.lesson_words = []
-        st.session_state.lesson_words_deepgram = []
-        st.session_state.lesson_words_gladia = []
-        st.session_state.lesson_words_assemblyai = []
-        st.session_state.source_offsets = {}
-        st.session_state.gladia_source_offsets = {}
-        st.session_state.assemblyai_source_offsets = {}
-        st.session_state.autosave_last_at = None
-        st.session_state.autosave_last_clock = None
-        st.session_state.replicate_transcript = ""
-        st.session_state.replicate_error = ""
-        st.session_state.synthesis_transcript = ""
-        st.session_state.synthesis_error = ""
+        for field in ("lesson_words", "lesson_words_deepgram", "lesson_words_gladia", "lesson_words_assemblyai"):
+            st.session_state[field] = []
+        for field in ("autosave_last_at", "autosave_last_clock", "replicate_audio_path"):
+            st.session_state[field] = None
+        for field in ("replicate_transcript", "replicate_error", "synthesis_transcript", "synthesis_error", "transcript_save_error"):
+            st.session_state[field] = ""
         st.session_state.deepseek_utterances = {}
-        st.session_state.deepseek_utterance_futures = {}
         reset_live_feedback()
 
-        source_rates = payload.get("sources") or {"student": 48000, "teacher": 48000}
-        capture_mode = payload.get("capture_mode") or "audio_worklet"
-
-        if session is None:
-            new_session = live_runtime.ActiveLessonSession(
-                lesson_dir=st.session_state.lesson_dir,
-                student=st.session_state.get("student_name") or "",
-                capture_mode=capture_mode,
+    elif event in ("lesson_paused", "lesson_resumed", "lesson_ended"):
+        ended = event == "lesson_ended"
+        session = live_runtime.capture_from_event(payload, closed=ended)
+        capture_ref = st.session_state.get("capture_ref") or {}
+        if session is None or session.lesson_id != capture_ref.get("lesson_id"):
+            return
+        st.session_state.lesson_state = session.state
+        st.session_state.lesson_active_seconds = payload.get("active_seconds") or 0
+        if ended:
+            drain_live_feedback()
+            drain_deepseek_utterances()
+            for kind in ("live_feedback", "utterances"):
+                _revoke_paid_work(kind)
+            _cancel_paid_futures("live_feedback_futures")
+            _cancel_paid_futures("deepseek_utterance_futures")
+            feedback = st.session_state.get("live_feedback") or {}
+            if feedback:
+                atomic_save_feedback(session.lesson_dir, feedback, st.session_state.get("live_feedback_windows"))
+            saved = save_lesson_audio(payload.get("audio") or {}, lesson_dir=session.lesson_dir)
+            try:
+                transcript_persistence.atomic_write_json(
+                    os.path.join(session.lesson_dir, "browser_backup.json"),
+                    {"lesson_id": session.lesson_id, "backup": payload.get("backup") or {}, "saved": saved},
+                )
+            except OSError as exc:
+                log_event("browser_backup_metadata_error", error_type=type(exc).__name__)
+            committed = transcript_persistence.read_committed_revision(session.lesson_dir)
+            if committed:
+                st.session_state.lesson_words = committed["words_consensus"] or committed["words"]
+                st.session_state.lesson_words_deepgram = committed["words"]
+                st.session_state.lesson_words_gladia = committed["words_gladia"]
+                st.session_state.lesson_words_assemblyai = committed["words_assemblyai"]
+                if sync_transcript_to_obsidian(session.lesson_dir, committed["transcript_text"]) is False:
+                    st.session_state.transcript_save_error = "Transcript saved. Obsidian sync failed."
+            st.session_state.recording_finalization = session.last_finalization_result
+            st.session_state.replicate_audio_path = (
+                lesson_library.lesson_tracks(session.lesson_dir).get("student")
+                or lesson_library.lesson_tracks(session.lesson_dir).get("teacher")
             )
-            for src, rate in source_rates.items():
-                new_session.add_track(src, int(rate))
-            live_runtime.set_active_session(new_session)
-            live_runtime.get_provider_manager().start_streams(source_rates)
-        else:
-            session.capture_mode = capture_mode
-            session.state = "recording"
-            for src, rate in source_rates.items():
-                if src not in session.tracks:
-                    session.add_track(src, int(rate))
-            session.write_manifest()
-            live_runtime.get_provider_manager().start_streams(source_rates)
-
-        st.session_state.lesson_context_bound_key = get_current_lesson_identity()["lesson_key"]
-        log_event("lesson_started", lesson_dir=st.session_state.lesson_dir,
-                  student=st.session_state.get("student_name") or "",
-                  sources=list(source_rates),
-                  capture_mode=capture_mode)
-
-    elif event == "recording_chunk":
-        if st.session_state.lesson_state == "recording":
-            handle_audio_chunk(payload)
-
-    elif event == "lesson_paused":
-        st.session_state.lesson_state = "paused"
-        st.session_state.lesson_active_seconds = payload.get("active_seconds") or 0
-        session = live_runtime.get_active_session()
-        if session:
-            session.state = "paused"
-            session.write_manifest()
-        autosave_lesson(force=True)
-        log_event("lesson_paused", active_seconds=st.session_state.lesson_active_seconds)
-
-    elif event == "lesson_resumed":
-        st.session_state.lesson_state = "recording"
-        session = live_runtime.get_active_session()
-        if session:
-            session.state = "recording"
-            session.write_manifest()
-        log_event("lesson_resumed")
-
-    elif event == "lesson_ended":
-        st.session_state.lesson_active_seconds = payload.get("active_seconds") or 0
-        st.session_state.lesson_state = "ended"
-        saved_audio = save_lesson_audio(payload.get("audio") or {})
-        expected_dir = st.session_state.get("lesson_dir") if os.environ.get("ESL_TEACHING_TOKEN") else None
-        live_runtime.finish_active_lesson(expected_dir)
-        end_all_streams()
-        autosave_lesson(force=True)
-
-        lesson_dir = st.session_state.get("lesson_dir")
-        tracks = lesson_library.lesson_tracks(lesson_dir) if lesson_dir else {}
-        student_track = tracks.get("student") or tracks.get("teacher")
-        if student_track:
-            st.session_state.replicate_audio_path = student_track
-        log_event(
-            "lesson_ended",
-            lesson_dir=st.session_state.lesson_dir,
-            active_seconds=st.session_state.lesson_active_seconds,
-            audio_files=saved_audio,
-        )
 
     elif event in ("mic_error", "lesson_start_error", "media_recorder_error", "lesson_audio_encode_error"):
         log_event("recorder_error", event_name=event, message=payload.get("message"))
@@ -3299,6 +3295,42 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             flex-direction: column !important;
             overflow: hidden !important;
         }
+        .st-key-live_feedback_panel *:has(.st-key-monitor_header):not(:has(.live-feedback-shell)) {
+            flex: 0 0 auto !important;
+            min-height: 0 !important;
+        }
+        .st-key-monitor_header {
+            gap: 0 !important;
+            padding: 2px 6px;
+            border: 1px solid #d0d5dd;
+            border-bottom: 0;
+            border-radius: 7px 7px 0 0;
+        }
+        .st-key-monitor_header [data-testid="stHorizontalBlock"] {
+            display: grid !important;
+            grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+            gap: 4px !important;
+            align-items: center;
+        }
+        .st-key-monitor_header [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; }
+        .st-key-monitor_header [data-testid="stButton"] > button,
+        .st-key-monitor_header [data-testid="stPopover"] > button {
+            min-height: 24px !important; padding: 0 6px !important; border-radius: 5px;
+            white-space: nowrap;
+        }
+        .st-key-monitor_header button p { font-size: 11.5px !important; line-height: 1.2 !important; }
+        .st-key-monitor_header [data-testid="stPopover"] > button svg { width: 12px; }
+        body:has(.st-key-monitor_header) [data-testid="stPopoverBody"]:has([class*="st-key-monitor_"]) {
+            margin-top: 0 !important;
+            max-height: min(65dvh, 450px) !important;
+        }
+        .monitor-status {
+            font-size: 11px; padding: 1px 7px; line-height: 1.35;
+            border: 1px solid #d0d5dd; border-bottom: 0; border-top: 0;
+        }
+        #monitor-new-feedback { font-size: inherit; margin-left: 4px; cursor: pointer; }
+        .ai-card-evidence { font-size: 11.5px; margin-top: 4px; }
+        .ai-card-evidence summary { cursor: pointer; }
         .live-feedback-shell {
             flex: 1 1 0 !important;
             min-height: 0 !important;
@@ -3477,8 +3509,10 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .live-health-btn.level-track_down { background: #fef3f2; border-color: #fda29b; color: #b42318; }
         .live-health-btn.level-track_down .live-health-dot { background: #f04438; }
         .live-health-btn.level-asr_stopped,
+        .live-health-btn.level-incomplete, .live-health-btn.level-track_missing,
         .live-health-btn.level-save_error { background: #d92d20; border-color: #b42318; color: #ffffff; }
         .live-health-btn.level-asr_stopped .live-health-dot,
+        .live-health-btn.level-incomplete .live-health-dot, .live-health-btn.level-track_missing .live-health-dot,
         .live-health-btn.level-save_error .live-health-dot { background: #ffffff; }
 
         /* Persistent single-line critical banner (ONLY for save_error, asr_stopped, track_down) */
@@ -4417,10 +4451,6 @@ def _render_live_transcript_pane():
     turns = snapshot["turns"]
     interim = snapshot["interim"]
 
-    # Always drain any in-flight legacy futures without generating new model calls.
-    drain_live_feedback()
-    drain_deepseek_utterances()
-
     identity = get_current_lesson_identity()
     focus_areas = live_workspace.normalize_focus_areas(
         st.session_state.get("active_lesson_focus")
@@ -4432,12 +4462,17 @@ def _render_live_transcript_pane():
     cached_entry = st.session_state.get("lesson_context_cache") or {}
     student_context = cached_entry.get("data") or {}
 
+    monitor_key, observations = st.session_state.get("monitor_copy_items", ("", ""))
+    if monitor_key != identity["lesson_key"] or not st.session_state.get("monitor_copy", False):
+        observations = ""
     copy_markdown = live_workspace.build_lesson_context_markdown(
         identity=identity,
         focus_areas=focus_areas,
         objective=objective,
         student_context=student_context,
         turns=turns,
+        observations_markdown=observations,
+        transcript_revision=snapshot.get("revision", ""),
     )
     pane_html = live_workspace.render_live_transcript_html(
         turns=turns,
@@ -4445,9 +4480,78 @@ def _render_live_transcript_pane():
         lesson_key=identity["lesson_key"],
         copy_markdown=copy_markdown,
         format_word_fn=_format_word_html,
+        revision=snapshot.get("revision", ""),
     )
     st.markdown(pane_html, unsafe_allow_html=True)
-    _autosave_if_live(snapshot=snapshot)
+
+
+def _transcript_variant_key(lesson_dir):
+    return f"transcript_variant_{hashlib.sha1(os.path.realpath(lesson_dir).encode()).hexdigest()[:10]}"
+
+
+def _choose_transcript_variant(widget_key):
+    st.session_state.selected_transcript_variant = st.session_state[widget_key]
+
+
+def _render_saved_transcript_variant():
+    lesson_dir = st.session_state.get("lesson_dir")
+    if not lesson_dir or _is_recording_or_paused():
+        return False
+    variants = {
+        "Legacy saved transcript": "transcript.txt",
+        "Deepgram batch": "transcript_batch.txt",
+        "Full pipeline consensus": "transcript_full_pipeline.txt",
+        "DeepSeek refined": "transcript_refined.txt",
+    }
+    if transcript_persistence.read_committed_revision(lesson_dir):
+        variants.pop("Legacy saved transcript")
+    tracks = lesson_library.lesson_tracks(lesson_dir)
+    audio = tracks.get("student") or tracks.get("teacher")
+    preferred_audio = st.session_state.get("replicate_audio_path")
+    if preferred_audio and os.path.realpath(os.path.dirname(preferred_audio)) == os.path.realpath(lesson_dir):
+        audio = preferred_audio
+    if (st.session_state.get("deepseek_utterances") or {}) and "DeepSeek refined" in variants:
+        refined_path = os.path.join(lesson_dir, variants["DeepSeek refined"])
+        if not os.path.isfile(refined_path):
+            variants["DeepSeek refined"] = None
+    if audio:
+        variants["DeepSeek synthesis"] = os.path.basename(synthesis_transcript_path(audio))
+    available = {"Canonical": None}
+    for label, name in variants.items():
+        if not name:
+            available[label] = None
+            continue
+        path = os.path.join(lesson_dir, name)
+        if os.path.isfile(path):
+            available[label] = path
+    if len(available) == 1:
+        return False
+    options = list(available)
+    preferred = st.session_state.get("selected_transcript_variant", "Canonical")
+    widget_key = _transcript_variant_key(lesson_dir)
+    choice = st.selectbox(
+        "Transcript version", options, index=options.index(preferred) if preferred in options else 0,
+        key=widget_key, on_change=_choose_transcript_variant, args=(widget_key,),
+    )
+    path = available[choice]
+    if choice == "Canonical":
+        return False
+    if not path:
+        canonical = transcript_persistence.read_committed_revision(lesson_dir)
+        cache = st.session_state.get("deepseek_utterances") or {}
+        turns = group_turns(st.session_state.get("lesson_words") or [])
+        refined = [dict(t, text=cache.get(make_utterance_key(t["source"], t["start"], t["end"], t["text"]), t["text"])) for t in turns]
+        text = f"Variant: legacy DeepSeek refinement\nSource revision: {canonical.get('revision', 'legacy')}\n\n" + transcript_persistence.format_transcript(refined)
+    else:
+        try:
+            with open(path, encoding="utf-8") as file:
+                text = file.read()
+        except OSError:
+            st.warning("This transcript version could not be read.")
+            return True
+    st.markdown(f'<div class="transcript-pane">{html.escape(text).replace(chr(10), "<br>")}</div>', unsafe_allow_html=True)
+    st.download_button("Download transcript version", text, file_name=os.path.basename(path) if path else "transcript_refined.txt", mime="text/plain")
+    return True
 
 
 def _render_transcript_pane():
@@ -4455,26 +4559,6 @@ def _render_transcript_pane():
     words = snapshot["consensus_words"] if snapshot["consensus_words"] else snapshot["raw_dg"]
     turns = snapshot["turns"]
     interim = snapshot["interim"]
-    # Always drain, even with the switch just turned off, so in-flight jobs land
-    # in the cache instead of leaking futures.
-    drain_live_feedback()
-    drain_deepseek_utterances()
-    # Track the switch before any early return: arming during a silence has to
-    # open the window there, or the next thing said falls outside it.
-    now_audio = newest_word_end(words)
-
-    current_word_count = len(words)
-    last_word_count = st.session_state.get("last_word_count", 0)
-    if current_word_count != last_word_count:
-        st.session_state.last_word_count = current_word_count
-        st.session_state.last_word_time = time.time()
-
-    real_silence_s = 0.0
-    last_word_time = st.session_state.get("last_word_time")
-    if last_word_time is not None:
-        real_silence_s = time.time() - last_word_time
-
-    sync_live_feedback_window(now_audio)
     if not turns and not interim:
         st.caption("The lesson transcript will appear here. Timestamps and speakers come from the two microphones.")
         return
@@ -4485,9 +4569,6 @@ def _render_transcript_pane():
     # DeepSeek utterance consensus: when toggled on, reconcile turns using DeepSeek
     if deepseek_consensus_is_on():
         try:
-            dispatch_deepseek_utterances(
-                turns, snapshot["raw_dg"], snapshot["raw_gl"], snapshot["raw_aai"], now_audio, real_silence_s
-            )
             cached_utts = st.session_state.get("deepseek_utterances") or {}
             for t in visible_turns:
                 utt_id = make_utterance_key(t["source"], t["start"], t["end"], t["text"])
@@ -4500,7 +4581,9 @@ def _render_transcript_pane():
         except Exception as e:
             log_event("deepseek_consensus_render_error", error=str(e))
 
-    raw_transcript = build_transcript_text(visible_turns)
+    variant = "DeepSeek refinement" if any(t.get("deepseek_finalized") for t in visible_turns) else "Canonical consensus"
+    source_revision = snapshot.get("revision", "")
+    raw_transcript = f"Variant: {variant}\nSource revision: {source_revision}\n\n" + build_transcript_text(visible_turns)
     b64_transcript = base64.b64encode(raw_transcript.encode("utf-8")).decode("ascii") if visible_turns else ""
     copy_bar = (
         f'<div class="transcript-header-bar">'
@@ -4509,9 +4592,7 @@ def _render_transcript_pane():
         f'📋 Copy transcript</button></div>'
     ) if visible_turns else ""
 
-    # Annotate once the switch has been armed at any point this lesson. Turning
-    # it off must never erase feedback already gathered, nor abandon sentences
-    # from the window that have not settled yet.
+    # Previously generated results stay visible when paid requests are disabled.
     if not (live_feedback_is_on() or live_feedback_engaged()):
         blocks = [
             _turn_html(
@@ -4527,25 +4608,15 @@ def _render_transcript_pane():
             if source in shown and interim.get(source):
                 blocks.append(_turn_html(source, None, interim[source], interim=True))
         if not blocks:
-            _render_empty_filter_note(turns, visible_turns, snapshot=snapshot)
+            _render_empty_filter_note(turns, visible_turns)
             return
         if copy_bar:
             st.markdown(copy_bar, unsafe_allow_html=True)
         st.markdown(f'<div class="transcript-pane">{"".join(blocks)}</div>',
                     unsafe_allow_html=True)
-        _autosave_if_live(snapshot=snapshot)
         return
 
-    # Sentences behind the settle boundary can no longer be re-shaped by a late
-    # word from the other socket, so they are safe to analyse. Once the words
-    # stop arriving nothing can shift, so the whole transcript settles.
-    boundary = (now_audio - LIVE_SETTLE_SECONDS
-                if st.session_state.lesson_state == "recording" else float("inf"))
     sentences = split_sentences(words, LIVE_FEEDBACK_SOURCE)
-    if st.session_state.get("retrospective_run") and not st.session_state.retrospective_run.get("is_complete"):
-        dispatch_retrospective_queue()
-    else:
-        dispatch_live_feedback(settled_sentences(sentences, boundary), turns)
     # Index EVERY sentence, not just the settled ones, or a sentence goes
     # unmarked for exactly the seconds it is in flight and the grey "being
     # checked" state is never seen - it appears already green or red.
@@ -4571,28 +4642,21 @@ def _render_transcript_pane():
             blocks.append(_turn_html(source, None, interim[source], interim=True))
 
     if not blocks:
-        _render_empty_filter_note(turns, visible_turns, snapshot=snapshot)
+        _render_empty_filter_note(turns, visible_turns)
         return
     if copy_bar:
         st.markdown(copy_bar, unsafe_allow_html=True)
     st.markdown(f'<div class="transcript-pane">{"".join(blocks)}</div>',
                 unsafe_allow_html=True)
-    _autosave_if_live(snapshot=snapshot)
 
 
-def _render_empty_filter_note(turns, visible_turns, snapshot=None):
+def _render_empty_filter_note(turns, visible_turns):
     hidden = len(turns) - len(visible_turns)
     st.caption(f"Nothing from this speaker yet ({hidden} turn(s) hidden by the display filter).")
-    _autosave_if_live(snapshot=snapshot)
-
-
-def _autosave_if_live(snapshot=None):
-    if st.session_state.lesson_state in ("recording", "paused"):
-        autosave_lesson(snapshot=snapshot)
 
 
 def _render_live_counts():
-    if not (live_feedback_is_on() or live_feedback_engaged()):
+    if not (live_feedback_is_on() or live_feedback_engaged() or st.session_state.get("live_feedback")):
         return
     checked, flagged, running, skipped = live_feedback_counts()
     paused = not live_feedback_is_on() and not running
@@ -4612,33 +4676,18 @@ def _poll_background_jobs_tick():
     """Check background jobs on the Streamlit thread and rerun only on completion or stage change."""
     changed = False
 
-    if st.session_state.get("replicate_future") is not None and st.session_state.replicate_future.done():
-        poll_replicate_job()
-        changed = True
-    if st.session_state.get("synthesis_future") is not None and st.session_state.synthesis_future.done():
-        poll_synthesis_job()
-        changed = True
-    if st.session_state.get("deepgram_batch_future") is not None and st.session_state.deepgram_batch_future.done():
-        poll_deepgram_batch_job()
-        changed = True
-    if st.session_state.get("full_pipeline_future") is not None:
-        if st.session_state.full_pipeline_future.done():
-            poll_full_pipeline_job()
-            st.session_state.full_pipeline_last_status = ""
-            changed = True
-        else:
-            lesson_dir = st.session_state.get("lesson_dir")
-            if lesson_dir:
-                status_path = os.path.join(lesson_dir, "status.txt")
-                if os.path.exists(status_path):
-                    try:
-                        with open(status_path, "r", encoding="utf-8") as f:
-                            current_step = f.read().strip()
-                        if current_step and current_step != st.session_state.get("full_pipeline_last_status"):
-                            st.session_state.full_pipeline_last_status = current_step
-                            changed = True
-                    except Exception:
-                        pass
+    for kind in BACKGROUND_JOB_LABELS:
+        changed = _poll_background_job(kind) or changed
+    status_path = _pipeline_progress_path()
+    if status_path:
+        try:
+            with open(status_path, encoding="utf-8") as f:
+                current_step = f.read().strip()
+            if current_step != st.session_state.get("full_pipeline_last_status"):
+                st.session_state.full_pipeline_last_status = current_step
+                changed = True
+        except OSError:
+            pass
 
     retro = st.session_state.get("retrospective_run")
     retro_active = bool(
@@ -4658,6 +4707,29 @@ def _poll_background_jobs_tick():
     if st.session_state.get("deepseek_utterance_futures"):
         drain_deepseek_utterances()
 
+    capture = live_runtime.capture_from_event(st.session_state.get("capture_ref") or {})
+    if capture and capture.state in ("recording", "paused"):
+        autosave_lesson()
+    recording_busy = live_runtime.get_active_session() is not None
+    if recording_busy != st.session_state.get("recording_busy", False):
+        st.session_state.recording_busy = recording_busy
+        changed = True
+
+    if st.session_state.get("workspace_view") == "Full tools":
+        live_scope = _paid_authorization("live_feedback")
+        utterance_scope = _paid_authorization("utterances")
+        if _paid_request_allowed(live_scope) or _paid_request_allowed(utterance_scope):
+            snapshot = collect_raw_transcript_snapshot()
+            words = snapshot["consensus_words"] or snapshot["raw_dg"]
+            now_audio = newest_word_end(words)
+            if live_scope:
+                boundary = now_audio - LIVE_SETTLE_SECONDS
+                dispatch_live_feedback(settled_sentences(split_sentences(words, LIVE_FEEDBACK_SOURCE), boundary), snapshot["turns"])
+            if utterance_scope:
+                dispatch_deepseek_utterances(
+                    snapshot["turns"], snapshot["raw_dg"], snapshot["raw_gl"], snapshot["raw_aai"], now_audio
+                )
+
     if changed:
         try:
             st.rerun(scope="app")
@@ -4666,85 +4738,63 @@ def _poll_background_jobs_tick():
 
 
 def _collect_live_health_snapshot():
-    """Build the canonical health + diagnostics snapshot for Live teaching."""
     state = st.session_state.get("lesson_state", "idle")
-    session = live_runtime.get_active_session()
+    capture_ref = st.session_state.get("capture_ref") or {}
+    session = live_runtime.capture_from_event(capture_ref)
+    closed = live_runtime.capture_from_event(capture_ref, closed=True)
     tracks_info = {}
-    if session and session.tracks:
-        for src, track in session.tracks.items():
-            path = getattr(track.recorder, "path", "")
-            size_b = 0
-            try:
-                if path and os.path.exists(path):
-                    size_b = os.path.getsize(path)
-            except OSError:
-                size_b = 0
-            tracks_info[src] = {
-                "error": getattr(track.recorder, "error", None),
-                "samples": getattr(track, "samples_received", 0),
-                "bytes": size_b,
-            }
-    elif st.session_state.get("lesson_recorders"):
-        for src, rec in (st.session_state.get("lesson_recorders") or {}).items():
-            path = getattr(rec, "path", "")
-            size_b = 0
-            try:
-                if path and os.path.exists(path):
-                    size_b = os.path.getsize(path)
-            except OSError:
-                size_b = 0
-            tracks_info[src] = {
-                "error": getattr(rec, "error", None),
-                "samples": 0,
-                "bytes": size_b,
-            }
-
-    pm = live_runtime.get_provider_manager()
     providers_info = []
-    for provider_key, provider_name, streamers in (
-        ("deepgram", "Deepgram", pm.deepgram_streamers),
-        ("gladia", "Gladia", pm.gladia_streamers),
-        ("assemblyai", "AssemblyAI", pm.assemblyai_streamers),
-    ):
-        retries = (pm.reconnect_counts or {}).get(provider_key, 0)
-        for src, streamer in streamers.items():
-            snap = streamer.snapshot()
-            providers_info.append(
-                {
-                    "provider": provider_name,
-                    "track": src,
-                    "active": bool(getattr(streamer, "is_active", False)),
-                    "connecting": bool(getattr(streamer, "is_connecting", False)),
-                    "error": snap.get("error"),
-                    "retries": retries,
-                    "bytes_sent": snap.get("bytes_sent_total", 0),
-                    "events": snap.get("transcript_events_received", 0),
+    finalization = st.session_state.get("recording_finalization") or {}
+    audio_seconds = audio_mb = age = None
+    save_error = st.session_state.get("transcript_save_error") or ""
+    if session:
+        manager = live_runtime.get_provider_manager()
+        with manager.lock, session.lock:
+            state = session.state
+            now = perf_counter()
+            age = now - (session.last_resumed_perf or session.started_perf)
+            audio_seconds = session.get_audio_clock()
+            for src, track in session.tracks.items():
+                writer = track.recorder
+                tracks_info[src] = {
+                    "error": writer.error, "samples": track.samples_received,
+                    "bytes": writer.bytes_written, "writer_drops": writer.dropped_chunks,
+                    "arrival_age": now - track.last_chunk_at,
                 }
-            )
+            audio_mb = sum(t["bytes"] for t in tracks_info.values()) / (1024 ** 2)
+            for key, name, streamers in (
+                ("deepgram", "Deepgram", manager.deepgram_streamers),
+                ("gladia", "Gladia", manager.gladia_streamers),
+                ("assemblyai", "AssemblyAI", manager.assemblyai_streamers),
+            ):
+                for src, streamer in streamers.items():
+                    snap = streamer.snapshot()
+                    providers_info.append({
+                        "provider": name, "track": src, "active": bool(streamer.is_active),
+                        "connecting": bool(streamer.is_connecting), "error": snap.get("error"),
+                        "retries": manager.reconnect_counts.get(key, 0),
+                        "bytes_sent": snap.get("bytes_sent_total", 0),
+                        "events": snap.get("transcript_events_received", 0),
+                    })
+    elif closed:
+        state = closed.state
+        finalization = closed.last_finalization_result or finalization
+        if closed.transcript_save_error:
+            save_error = "Final transcript or export could not be saved."
 
-    missing_keys = []
-    if not os.environ.get("DEEPGRAM_API_KEY"):
-        missing_keys.append("DEEPGRAM_API_KEY")
-    if not os.environ.get("REPLICATE_API_TOKEN"):
-        missing_keys.append("REPLICATE_API_TOKEN")
+    missing_keys = [
+        name for name in ("DEEPGRAM_API_KEY", "REPLICATE_API_TOKEN") if not os.environ.get(name)
+    ]
     if not deepseek_api_key():
         missing_keys.append("DEEPSEEK_API_KEY")
-
-    recording = lesson_recording_status()
-    audio_seconds = recording[0] if recording else None
-    audio_mb = recording[1] if recording else None
-
     return live_workspace.evaluate_live_health(
-        lesson_state=state,
-        tracks_info=tracks_info,
-        providers_info=providers_info,
-        missing_keys=missing_keys,
-        identity=get_current_lesson_identity(),
+        lesson_state=state, tracks_info=tracks_info, providers_info=providers_info,
+        missing_keys=missing_keys, identity=get_current_lesson_identity(),
         picker_student=st.session_state.get("student_name") or "",
         autosave_clock=st.session_state.get("autosave_last_clock"),
-        audio_seconds=audio_seconds,
-        audio_mb=audio_mb,
-        deferred_job=st.session_state.get("deferred_completed_job"),
+        audio_seconds=audio_seconds, audio_mb=audio_mb, recording_age=age,
+        transcript_save_error=save_error, finalization=finalization,
+        deferred_job=next(iter((st.session_state.get("completed_background_jobs") or {}).values()), None),
     )
 
 
@@ -4871,11 +4921,19 @@ def load_lesson_into_session(lesson_dir):
     words = load_lesson_words(lesson_dir)
     feedback, windows, snapshot = load_lesson_feedback(lesson_dir)
 
-    end_all_streams(autosave=False)
+    st.session_state.capture_ref = {}
+    st.session_state.recording_finalization = None
+    st.session_state.transcript_save_error = ""
+    st.session_state.selected_transcript_variant = "Canonical"
+    st.session_state.pop(_transcript_variant_key(lesson_dir), None)
     st.session_state.lesson_dir = lesson_dir
     st.session_state.lesson_state = "ended"
     st.session_state.lesson_loaded = True
     st.session_state.lesson_words = words
+    saved = transcript_persistence.load_committed_transcript_snapshot(lesson_dir)
+    st.session_state.lesson_words_deepgram = saved["words"]
+    st.session_state.lesson_words_gladia = saved["words_gladia"]
+    st.session_state.lesson_words_assemblyai = saved["words_assemblyai"]
     st.session_state.lesson_context_bound_key = None
     st.session_state.inspection_snapshot_cache = None
     st.session_state.inspection_page = 1
@@ -4913,13 +4971,8 @@ def load_lesson_into_session(lesson_dir):
     reset_live_feedback()
     st.session_state.live_feedback = feedback
     st.session_state.live_feedback_windows = windows or ([[0.0, None]] if feedback else [])
-    if feedback:
-        st.session_state.live_feedback_on = True
-        st.session_state.live_feedback_switch = True
-        st.session_state.live_feedback_was_on = True
     if snapshot:
         st.session_state.retrospective_run = snapshot
-        st.session_state.live_feedback_run_id = snapshot.get("run_id")
     log_event(
         "lesson_loaded",
         lesson_dir=lesson_dir,
@@ -5011,9 +5064,7 @@ def create_lesson_from_uploads(files, name, speakers_map=None):
 def start_deepgram_batch(lesson_dir, tracks):
     st.session_state.deepgram_batch_error = ""
     st.session_state.deepgram_batch_note = ""
-    st.session_state.deepgram_batch_future = BACKGROUND_EXECUTOR.submit(
-        run_deepgram_batch_job, lesson_dir, dict(tracks)
-    )
+    submit_background_job("deepgram_batch", lesson_dir, tracks=dict(tracks))
 
 
 def render_load_lesson(hidden=False):
@@ -5068,9 +5119,7 @@ def render_load_lesson(hidden=False):
                 if tracks:
                     st.session_state.full_pipeline_error = ""
                     st.session_state.full_pipeline_note = ""
-                    st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
-                        run_full_pipeline_job, selected, dict(tracks)
-                    )
+                    submit_background_job("full_pipeline", selected, tracks=dict(tracks))
                 st.rerun()
         if st.session_state.get("lesson_loaded") and current == selected:
             st.success(f"Loaded — {len(st.session_state.lesson_words)} words on screen above.")
@@ -5110,9 +5159,7 @@ def render_load_lesson(hidden=False):
             if tracks:
                 st.session_state.full_pipeline_error = ""
                 st.session_state.full_pipeline_note = ""
-                st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
-                    run_full_pipeline_job, new_dir, dict(tracks)
-                )
+                submit_background_job("full_pipeline", new_dir, tracks=dict(tracks))
             else:
                 st.session_state.full_pipeline_error = "Could not identify valid audio tracks. Ensure you include 'student' or 'teacher' in filenames, or upload exactly one file."
                 st.session_state.full_pipeline_note = ""
@@ -5120,8 +5167,8 @@ def render_load_lesson(hidden=False):
 
     if st.session_state.full_pipeline_future is not None:
         status_msg = "Running full pipeline (Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek). This will take a few minutes..."
-        if st.session_state.get("lesson_dir"):
-            status_path = os.path.join(st.session_state.lesson_dir, "status.txt")
+        status_path = _pipeline_progress_path()
+        if status_path:
             if os.path.exists(status_path):
                 try:
                     with open(status_path, "r", encoding="utf-8") as f:
@@ -5175,9 +5222,7 @@ def render_deepgram_batch(lesson_dir, tracks):
         ):
             st.session_state.full_pipeline_error = ""
             st.session_state.full_pipeline_note = ""
-            st.session_state.full_pipeline_future = BACKGROUND_EXECUTOR.submit(
-                run_full_pipeline_job, lesson_dir, dict(tracks)
-            )
+            submit_background_job("full_pipeline", lesson_dir, tracks=dict(tracks))
             st.rerun()
     with c_btn2:
         if st.button(
@@ -5191,16 +5236,17 @@ def render_deepgram_batch(lesson_dir, tracks):
     with c_btn3:
         if any_running:
             if st.button("Cancel / Reset", key="btn_cancel_pipeline"):
-                st.session_state.full_pipeline_future = None
-                st.session_state.deepgram_batch_future = None
-                st.session_state.full_pipeline_error = "Transcription cancelled by user."
-                st.session_state.deepgram_batch_error = ""
+                for kind in ("full_pipeline", "deepgram_batch"):
+                    job = (st.session_state.get("background_jobs") or {}).get(kind)
+                    if job:
+                        job["cancelled"].set()
+                        job["future"].cancel()
                 st.rerun()
 
     if running_full:
         status_msg = "Running full pipeline (Deepgram, Gladia, AssemblyAI -> Consensus -> DeepSeek)..."
-        if lesson_dir:
-            status_path = os.path.join(lesson_dir, "status.txt")
+        status_path = _pipeline_progress_path()
+        if status_path:
             if os.path.exists(status_path):
                 try:
                     with open(status_path, "r", encoding="utf-8") as f:
@@ -5345,16 +5391,13 @@ def render_after_lesson():
     ):
         st.session_state.replicate_error = ""
         st.session_state.replicate_transcript = ""
-        st.session_state.replicate_future = BACKGROUND_EXECUTOR.submit(run_replicate_job, selected)
+        submit_background_job("replicate", lesson_dir, audio_path=selected)
         st.rerun()
 
     if running:
         st.info("Replicate transcription running... this can take a few minutes for a whole lesson.")
 
-    if st.session_state.replicate_error:
-        st.error(st.session_state.replicate_error)
-
-    display_transcript = st.session_state.replicate_transcript or existing_transcript
+    display_transcript = existing_transcript
     if display_transcript:
         st.markdown("#### Student transcript (segment confidence included)")
         rendered_lines = [
@@ -5402,18 +5445,13 @@ def render_after_lesson():
     ):
         st.session_state.synthesis_error = ""
         st.session_state.synthesis_transcript = ""
-        st.session_state.synthesis_future = BACKGROUND_EXECUTOR.submit(
-            run_deepseek_job, lesson_dir, selected
-        )
+        submit_background_job("synthesis", lesson_dir, audio_path=selected)
         st.rerun()
 
     if synth_running:
         st.info("DeepSeek synthesis running... reconciling both viewpoints can take a minute.")
 
-    if st.session_state.synthesis_error:
-        st.error(st.session_state.synthesis_error)
-
-    display_synthesis = st.session_state.synthesis_transcript or existing_synthesis
+    display_synthesis = existing_synthesis
     if display_synthesis:
         rendered_lines = [
             f"<p>{html.escape(line)}</p>"
@@ -5472,156 +5510,146 @@ def render_after_lesson():
                     st.caption("Bundle appears once a viewpoint exists.")
 
 
-def poll_replicate_job():
-    future = st.session_state.replicate_future
-    if future is None:
+BACKGROUND_JOB_LABELS = {
+    "deepgram_batch": "Deepgram batch", "full_pipeline": "Full pipeline",
+    "replicate": "Whisper (Replicate)", "synthesis": "DeepSeek synthesis",
+}
+
+
+def _audio_input_identity(path):
+    try:
+        info = os.stat(path)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _run_background_job(worker, args, kwargs, inputs, cancelled):
+    if cancelled.is_set():
+        return {"ok": False, "error": "Cancelled"}
+    if any(signature is None or _audio_input_identity(path) != signature for path, signature in inputs.items()):
+        return {"ok": False, "error": "The selected audio changed before the job started."}
+    return worker(*args, **kwargs)
+
+
+def submit_background_job(kind, lesson_dir, *, tracks=None, audio_path=None):
+    jobs = st.session_state.setdefault("background_jobs", {})
+    if kind in jobs:
         return
-    if not future.done():
-        return
-    st.session_state.replicate_future = None
+    job_id = uuid.uuid4().hex
+    cancelled = threading.Event()
+    target = os.path.realpath(lesson_dir) if lesson_dir else None
+    audio = os.path.realpath(audio_path) if audio_path else None
+    if tracks is not None:
+        tracks = {source: os.path.realpath(path) for source, path in tracks.items()}
+    source = transcript_persistence.read_committed_revision(target) if target else {}
+    paths = list((tracks or {}).values()) or ([audio] if audio else [])
+    inputs = {path: _audio_input_identity(path) for path in paths}
+    kwargs = {}
+    if kind == "full_pipeline":
+        worker, args = run_full_pipeline_job, (target, tracks, cancelled, job_id)
+    elif kind == "deepgram_batch":
+        worker, args = run_deepgram_batch_job, (target, tracks, cancelled)
+    elif kind == "replicate":
+        worker, args = run_replicate_job, (audio,)
+    else:
+        worker, args = run_deepseek_job, (target, audio)
+        if source:
+            kwargs["views"] = {
+                "deepgram_live": source["words"], "gladia_live": source["words_gladia"],
+                "assemblyai_live": source["words_assemblyai"], "live_consensus": source["words_consensus"],
+            }
+            kwargs["source_revision"] = source["revision"]
+        kwargs["cancelled"] = cancelled
+    future = BACKGROUND_EXECUTOR.submit(_run_background_job, worker, args, kwargs, inputs, cancelled)
+    jobs[kind] = {
+        "id": job_id, "kind": kind, "lesson_dir": target, "lesson_id": source.get("lesson_id") or target,
+        "audio_path": audio, "tracks": tracks, "model": DEEPSEEK_MODEL if kind in ("synthesis", "full_pipeline") else None,
+        "submission_revision": source.get("revision"), "input_identity": inputs,
+        "cancelled": cancelled, "future": future,
+    }
+    st.session_state[f"{kind}_future"] = future
+
+
+def _poll_background_job(kind):
+    field = f"{kind}_future"
+    future = st.session_state.get(field)
+    if future is None or not future.done():
+        return False
+    st.session_state[field] = None
+    job = (st.session_state.get("background_jobs") or {}).pop(kind, None)
     try:
         result = future.result()
-    except Exception as e:
-        st.session_state.replicate_error = str(e)
-        return
-    if result.get("ok"):
-        st.session_state.replicate_transcript = result.get("transcript") or ""
-    else:
-        st.session_state.replicate_error = result.get("error") or "Replicate transcription failed."
+    except concurrent.futures.CancelledError:
+        result = {"ok": False, "error": "Cancelled"}
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc)}
+    job = job or {
+        "id": uuid.uuid4().hex, "kind": kind, "lesson_dir": result.get("lesson_dir"),
+        "audio_path": result.get("audio_path"),
+    }
+    completed = st.session_state.setdefault("completed_background_jobs", {})
+    completed[job["id"]] = {
+        "kind": kind, "lesson_dir": job.get("lesson_dir"), "audio_path": job.get("audio_path"),
+        "lesson_id": job.get("lesson_id"), "ok": bool(result.get("ok")), "error": result.get("error"),
+        "revision": result.get("revision"),
+    }
+    return True
 
 
 def _is_recording_or_paused():
-    if st.session_state.get("lesson_state") in ("recording", "paused"):
+    if st.session_state.get("lesson_state") in ("recording", "pausing", "paused", "finalizing"):
         return True
-    active = live_runtime.get_active_session()
-    return bool(active and active.state in ("recording", "paused"))
+    return live_runtime.get_active_session() is not None
 
 
-def apply_deferred_completed_job_if_safe():
-    """Auto-reopen a deferred background job ONLY when no lesson is active or open."""
-    deferred = st.session_state.get("deferred_completed_job")
-    if not deferred:
-        return False
-    if _is_recording_or_paused():
-        return False
-    if st.session_state.get("lesson_state") != "idle" or st.session_state.get("lesson_dir"):
-        return False
-    st.session_state.deferred_completed_job = None
-    lesson_dir = deferred.get("lesson_dir")
-    if lesson_dir and os.path.isdir(lesson_dir):
-        load_lesson_into_session(lesson_dir)
-        if deferred.get("kind") == "deepgram_batch":
-            st.session_state.deepgram_batch_note = deferred.get("note") or ""
-        elif deferred.get("kind") == "full_pipeline":
-            st.session_state.full_pipeline_note = deferred.get("note") or "Full pipeline complete."
-        return True
-    return False
+def _pipeline_progress_path():
+    job = (st.session_state.get("background_jobs") or {}).get("full_pipeline")
+    return os.path.join(job["lesson_dir"], f"status-{job['id']}.txt") if job else None
 
 
-def poll_deepgram_batch_job():
-    future = st.session_state.deepgram_batch_future
-    if future is None:
+def render_completed_jobs():
+    jobs = st.session_state.get("completed_background_jobs") or {}
+    if not jobs:
         return
-    if not future.done():
+    if _is_recording_or_paused() and st.session_state.get("workspace_view") == "Live teaching":
         return
-    st.session_state.deepgram_batch_future = None
-    try:
-        result = future.result()
-    except Exception as e:
-        st.session_state.deepgram_batch_error = str(e)
-        return
-    if not result.get("ok"):
-        st.session_state.deepgram_batch_error = (
-            result.get("error") or "Deepgram transcription failed."
-        )
-        return
-    counts = result.get("counts") or {}
-    note = "Transcript written — " + ", ".join(
-        f"{count} {source} words" for source, count in sorted(counts.items())
-    )
-    if _is_recording_or_paused():
-        # Never terminate active recording streams or hijack the live lesson.
-        st.session_state.deferred_completed_job = {
-            "kind": "deepgram_batch",
-            "lesson_dir": result["lesson_dir"],
-            "note": note,
-        }
-        st.session_state.deepgram_batch_note = (
-            f"{note} (saved to disk; deferred opening while recording is active)"
-        )
-        log_event("deepgram_batch_reopen_deferred", lesson_dir=result["lesson_dir"])
-        return
-    # Reopen from the files the job just wrote, so what is on screen is what is
-    # on disk rather than a second in-memory copy that could drift from it.
-    load_lesson_into_session(result["lesson_dir"])
-    st.session_state.deepgram_batch_note = note
+    with st.expander(f"Background results ({len(jobs)})", expanded=False):
+        for job_id, job in list(jobs.items()):
+            target = job["lesson_dir"] or job["audio_path"] or ""
+            label = BACKGROUND_JOB_LABELS[job["kind"]]
+            st.caption(f"{label} — {os.path.basename(target)}")
+            if not job["ok"]:
+                st.error(job["error"] or "Job failed.")
+            elif job["lesson_dir"] and os.path.isdir(job["lesson_dir"]):
+                if st.button("Open result", key=f"open_{job_id}", disabled=_is_recording_or_paused()):
+                    load_lesson_into_session(job["lesson_dir"])
+                    st.session_state.selected_transcript_variant = {
+                        "deepgram_batch": "Deepgram batch", "full_pipeline": "Full pipeline consensus",
+                        "synthesis": "DeepSeek synthesis",
+                    }.get(job["kind"], "Canonical")
+                    if job["audio_path"]:
+                        st.session_state.replicate_audio_path = job["audio_path"]
+                    st.session_state.workspace_view = "Full tools"
+                    st.rerun()
+            if st.button("Dismiss", key=f"dismiss_{job_id}"):
+                jobs.pop(job_id, None)
+                st.rerun()
 
 
-def poll_synthesis_job():
-    future = st.session_state.synthesis_future
-    if future is None:
-        return
-    if not future.done():
-        return
-    st.session_state.synthesis_future = None
-    try:
-        result = future.result()
-    except Exception as e:
-        st.session_state.synthesis_error = str(e)
-        return
-    if result.get("ok"):
-        st.session_state.synthesis_transcript = result.get("transcript") or ""
-    else:
-        st.session_state.synthesis_error = result.get("error") or "DeepSeek synthesis failed."
 
-
-def poll_full_pipeline_job():
-    future = st.session_state.full_pipeline_future
-    if future is None:
-        return
-    if not future.done():
-        return
-    st.session_state.full_pipeline_future = None
-    try:
-        result = future.result()
-    except Exception as e:
-        st.session_state.full_pipeline_error = str(e)
-        return
-    if not result.get("ok"):
-        st.session_state.full_pipeline_error = result.get("error") or "Full pipeline failed."
-        return
-
-    if _is_recording_or_paused():
-        st.session_state.deferred_completed_job = {
-            "kind": "full_pipeline",
-            "lesson_dir": result["lesson_dir"],
-            "note": "Full pipeline complete.",
-        }
-        st.session_state.full_pipeline_note = (
-            "Full pipeline complete (saved to disk; deferred opening while recording is active)."
-        )
-        log_event("full_pipeline_reopen_deferred", lesson_dir=result["lesson_dir"])
-        return
-
-    # Reload lesson from files to show all transcripts
-    load_lesson_into_session(result["lesson_dir"])
-    st.session_state.full_pipeline_note = "Full pipeline complete."
-
-
-def _build_cached_inspection_snapshot(words, turns):
+def _build_cached_inspection_snapshot(words, turns, revision=None):
     prompt = (
-        st.session_state.get("live_feedback_prompt")
-        or st.session_state.get("saved_live_feedback_prompt")
+        st.session_state.get("saved_live_feedback_prompt")
         or DEFAULT_LIVE_FEEDBACK_PROMPT
     ).strip() or DEFAULT_LIVE_FEEDBACK_PROMPT
     cached_fb = st.session_state.get("live_feedback") or {}
-    last_word = words[-1] if words else {}
+    if not revision:
+        revision = hashlib.sha256(json.dumps(words, sort_keys=True).encode()).hexdigest()
     cache_key = (
         st.session_state.get("lesson_dir"),
-        len(words),
-        last_word.get("end") if isinstance(last_word, dict) else None,
-        last_word.get("word") if isinstance(last_word, dict) else None,
-        len(cached_fb),
+        revision,
+        hashlib.sha256(json.dumps(cached_fb, sort_keys=True).encode()).hexdigest(),
         hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:12],
     )
     cached = st.session_state.get("inspection_snapshot_cache")
@@ -5680,7 +5708,7 @@ def render_deepseek_inspection_window(raw_snapshot=None):
         if not snapshot and words:
             if turns is None:
                 turns = group_turns(words)
-            snapshot = _build_cached_inspection_snapshot(words, turns)
+            snapshot = _build_cached_inspection_snapshot(words, turns, (raw_snapshot or {}).get("revision"))
 
         if not snapshot or not snapshot.get("items"):
             st.caption("No student sentences available in the current lesson.")
@@ -5688,7 +5716,7 @@ def render_deepseek_inspection_window(raw_snapshot=None):
 
         btn_col, stat_col = st.columns([2, 5])
         with btn_col:
-            is_recording = st.session_state.lesson_state == "recording"
+            is_recording = _is_recording_or_paused()
             is_running = bool(st.session_state.get("live_feedback_futures")) or (
                 snapshot and not snapshot.get("is_complete") and bool(st.session_state.get("live_feedback_run_id"))
             )
@@ -5705,6 +5733,11 @@ def render_deepseek_inspection_window(raw_snapshot=None):
             ):
                 trigger_reanalyse_all()
                 st.rerun()
+            saved_run = st.session_state.get("retrospective_run")
+            if saved_run and not saved_run.get("is_complete") and not _paid_authorization("retrospective"):
+                if st.button("Resume saved analysis", disabled=is_recording or not has_key, key="resume_retrospective"):
+                    resume_retrospective()
+                    st.rerun()
 
         with stat_col:
             items = snapshot.get("items", [])
@@ -5890,6 +5923,10 @@ def _toggle_workspace_view():
     target = "Full tools" if current == "Live teaching" else "Live teaching"
     st.session_state.workspace_view = target
     st.session_state.workspace_view_choice = target
+    for kind in ("live_feedback", "utterances"):
+        scope = _paid_authorization(kind)
+        if scope:
+            scope.suspend(target == "Live teaching")
     if target == "Full tools":
         st.session_state.full_tools_visited = True
 
@@ -6032,18 +6069,7 @@ def render_live_teaching_workspace():
         st.markdown(live_workspace.render_live_split_divider_html(), unsafe_allow_html=True)
 
     with st.container(key="live_feedback_panel"):
-        feedback_body = live_workspace.render_live_ai_feedback_html(
-            items=st.session_state.get("live_ai_feedback_items")
-        )
-        st.markdown(
-            '<div class="live-feedback-shell">'
-            '<div class="live-panel-bar">'
-            '<div class="live-panel-title">Live feedback</div>'
-            '</div>'
-            f'{feedback_body}'
-            '</div>',
-            unsafe_allow_html=True,
-        )
+        monitor_ui.render(get_current_lesson_identity(), deepseek_api_key())
 
 
 def _sync_transcript_filter():
@@ -6054,12 +6080,6 @@ def _sync_transcript_filter():
 
 def render_full_tools_workspace():
     """Preserves all existing transcript filters, legacy DeepSeek workflows, and post-lesson tools."""
-    # Restore prompt text area if pruned while on Live teaching.
-    if "live_feedback_prompt" not in st.session_state:
-        st.session_state.live_feedback_prompt = (
-            st.session_state.get("saved_live_feedback_prompt") or load_persisted_live_feedback_prompt()
-        )
-
     st.markdown("### Transcript")
     filter_col, consensus_col, live_col, note_col = st.columns([2, 2, 2, 2])
     with filter_col:
@@ -6090,7 +6110,6 @@ def render_full_tools_workspace():
                 else "Needs DEEPSEEK_API_KEY in the environment."
             ),
         )
-        mirror_deepseek_consensus_switch()
     with live_col:
         _has_deepseek = bool(deepseek_api_key())
         st.toggle(
@@ -6108,12 +6127,11 @@ def render_full_tools_workspace():
                 else "Needs DEEPSEEK_API_KEY in the environment."
             ),
         )
-        # Mirror the toggle here, where the widget actually exists.
-        mirror_live_feedback_switch()
         render_live_counts_fragment()
     with note_col:
         st.caption("Display only — both microphones always record, transcribe, and save to the lesson file.")
-    render_transcript_fragment()
+    if not _render_saved_transcript_variant():
+        render_transcript_fragment()
     install_feedback_popup()
 
     st.markdown("---")
@@ -6181,7 +6199,7 @@ def render_full_tools_workspace():
         st.json(diag)
 
     with st.expander("Live feedback prompt (editable)", expanded=False):
-        current_prompt = st.session_state.get("live_feedback_prompt") or ""
+        current_prompt = st.session_state.saved_live_feedback_prompt
         is_legacy = is_legacy_feedback_prompt(current_prompt)
         if is_legacy:
             st.info(
@@ -6195,14 +6213,15 @@ def render_full_tools_workspace():
             '"quoted_span": ..., "replacement": ...} — saved to '
             f"{LIVE_FEEDBACK_PROMPT_PATH} and reused next time."
         )
-        edited_prompt = st.text_area(
+        if "live_feedback_prompt" not in st.session_state:
+            st.session_state.live_feedback_prompt = current_prompt
+        st.text_area(
             "Prompt",
             key="live_feedback_prompt",
             height=320,
             on_change=persist_live_feedback_prompt,
             label_visibility="collapsed",
         )
-        st.session_state.saved_live_feedback_prompt = edited_prompt
         prompt_col, rerun_col, model_col = st.columns([1.4, 1, 1.6])
         with prompt_col:
             if is_legacy:
@@ -6247,11 +6266,8 @@ def render_full_tools_workspace():
 # ---------------------------------------------------------------------------
 def render_app():
     init_session_state()
-    poll_replicate_job()
-    poll_synthesis_job()
-    poll_deepgram_batch_job()
-    poll_full_pipeline_job()
-    apply_deferred_completed_job_if_safe()
+    for kind in BACKGROUND_JOB_LABELS:
+        _poll_background_job(kind)
 
     active_view = st.session_state.get("workspace_view", live_workspace.DEFAULT_WORKSPACE_VIEW)
     if active_view not in live_workspace.WORKSPACE_VIEWS:
@@ -6261,6 +6277,9 @@ def render_app():
     if active_view == "Full tools":
         st.session_state.full_tools_visited = True
 
+    # Widget callbacks and submitted values are available before rendering.
+    selected = st.session_state.get("student_choice", "")
+    st.session_state.student_name = "" if selected == NEW_STUDENT_OPTION else selected
     identity = get_current_lesson_identity()
     sync_lesson_context_for_identity(identity)
     student_context = get_cached_student_context(identity)
@@ -6276,9 +6295,10 @@ def render_app():
     with st.container(key="recorder_host"):
         recorder_value = audio_recorder_component(
             key="audio_recorder",
-            disable_start=not bool(st.session_state.get("student_name")),
+            disable_start=not bool(st.session_state.get("student_name")) or bool(live_runtime.get_active_session()),
             student_name=st.session_state.get("student_name") or "",
             ingestion_url=f"http://{live_runtime.INGESTION_HOST}:{live_runtime.INGESTION_PORT}",
+            capture_token=live_runtime.get_capture_token(),
         )
         recorder_payload = parse_recorder_value(recorder_value)
         if recorder_payload:
@@ -6304,29 +6324,7 @@ def render_app():
             )
         else:
             render_status_bar_fragment()
-        deferred = st.session_state.get("deferred_completed_job")
-        if deferred and not _is_recording_or_paused():
-            def_folder = os.path.basename(os.path.normpath(deferred.get("lesson_dir") or ""))
-            d_col1, d_col2, d_col3 = st.columns([4, 1.3, 1])
-            with d_col1:
-                st.caption(f"Background job finished for `{def_folder}` — ready to open.")
-            with d_col2:
-                if st.button("Open lesson", key="btn_open_deferred_job"):
-                    target_dir = deferred.get("lesson_dir")
-                    note = deferred.get("note") or ""
-                    kind = deferred.get("kind")
-                    st.session_state.deferred_completed_job = None
-                    if target_dir and os.path.isdir(target_dir):
-                        load_lesson_into_session(target_dir)
-                        if kind == "deepgram_batch":
-                            st.session_state.deepgram_batch_note = note
-                        elif kind == "full_pipeline":
-                            st.session_state.full_pipeline_note = note
-                    st.rerun()
-            with d_col3:
-                if st.button("Dismiss", key="btn_dismiss_deferred_job"):
-                    st.session_state.deferred_completed_job = None
-                    st.rerun()
+        render_completed_jobs()
         obsidian_dir = lesson_library.OBSIDIAN_STUDENTS_DIR
         try:
             if os.path.exists(obsidian_dir):

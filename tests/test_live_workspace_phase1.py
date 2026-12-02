@@ -27,6 +27,7 @@ import lesson_library
 import live_runtime
 import live_workspace
 import teaching_transcript
+import transcript_persistence
 
 
 class FakeSessionState(dict):
@@ -314,8 +315,9 @@ class RawTranscriptAndCopyTests(unittest.TestCase):
                 lesson_loaded=False,
                 lesson_dir=None,
                 student_name="Alice",
-                lesson_context_draft_focus=["IELTS", "General conversation"],
-                lesson_context_draft_objective="Warmup fluency",
+                lesson_context_drafts={
+                    "alice": {"focus": ["IELTS", "General conversation"], "objective": "Warmup fluency"},
+                },
                 lesson_context_focus_input=["IELTS", "General conversation"],
                 lesson_context_objective_input="Warmup fluency",
                 lesson_context_bound_key="draft",
@@ -341,16 +343,12 @@ class RawTranscriptAndCopyTests(unittest.TestCase):
                 cached_lessons_list=[],
             )
             fake_st = type("FakeSt", (), {"session_state": fake_state})()
-            with patch.object(app, "st", fake_st), \
-                 patch.object(live_runtime, "get_active_session", return_value=None), \
-                 patch.object(live_runtime, "set_active_session"), \
-                 patch.object(live_runtime, "get_provider_manager") as mock_pm:
-                mock_pm.return_value.start_streams.return_value = None
+            session = live_runtime.ActiveLessonSession(lesson_dir, student="Alice", owner_id="synthetic-owner")
+            with patch.object(app, "st", fake_st), patch.object(live_runtime, "get_active_session", return_value=session), \
+                 patch.object(live_runtime, "capture_from_event", return_value=session):
                 app.handle_recorder_event({
-                    "event": "lesson_started",
-                    "lesson_dir": lesson_dir,
-                    "student": "Alice",
-                    "sources": {"student": 48000, "teacher": 48000},
+                    "event": "lesson_started", "lesson_dir": lesson_dir,
+                    "owner": session.owner_id, "lesson_id": session.lesson_id, "generation": session.generation,
                 })
                 meta = live_workspace.read_lesson_context_meta(lesson_dir)
                 self.assertEqual(meta["focus_areas"], ["IELTS", "General conversation"])
@@ -404,130 +402,54 @@ class PaginationAndFeedbackPanelTests(unittest.TestCase):
 
 
 class BackgroundJobPollingTests(unittest.TestCase):
-    def test_stage_change_and_completion_trigger_rerun_without_sleep(self):
-        root = tempfile.mkdtemp(prefix="esl_phase1_jobs_")
-        try:
-            lesson_dir = os.path.join(root, "lesson_job_1")
-            os.makedirs(lesson_dir, exist_ok=True)
-            status_path = os.path.join(lesson_dir, "status.txt")
-            with open(status_path, "w", encoding="utf-8") as f:
-                f.write("Step 2/5: Running Gladia pre-recorded transcription...")
-
-            pending_future = concurrent.futures.Future()
-            rerun_calls = []
-
-            fake_state = FakeSessionState(
-                lesson_dir=lesson_dir,
-                replicate_future=None,
-                synthesis_future=None,
-                deepgram_batch_future=None,
-                full_pipeline_future=pending_future,
-                full_pipeline_last_status="",
-                live_feedback_futures={},
-                deepseek_utterance_futures={},
-                retrospective_run=None,
+    def test_stage_and_completion_use_the_submitted_target(self):
+        with tempfile.TemporaryDirectory() as root:
+            lesson_dir = os.path.join(root, "target")
+            os.makedirs(lesson_dir)
+            with open(os.path.join(lesson_dir, "status-job-a.txt"), "w", encoding="utf-8") as file:
+                file.write("Running batch")
+            future = concurrent.futures.Future()
+            state = FakeSessionState(
+                lesson_dir=os.path.join(root, "viewed"), full_pipeline_future=future,
+                background_jobs={"full_pipeline": {"id": "job-a", "lesson_dir": lesson_dir}},
             )
-
             class FakeSt:
-                session_state = fake_state
-
-                @staticmethod
-                def rerun(scope=None):
-                    rerun_calls.append(scope)
+                session_state = state
+                rerun = unittest.mock.Mock()
 
             with patch.object(app, "st", FakeSt):
-                # 1. Stage change triggers one rerun
                 app._poll_background_jobs_tick()
-                self.assertEqual(len(rerun_calls), 1)
-                self.assertEqual(fake_state.full_pipeline_last_status, "Step 2/5: Running Gladia pre-recorded transcription...")
-
-                # 2. Same stage does NOT rerun
+                self.assertEqual(state.full_pipeline_last_status, "Running batch")
                 app._poll_background_jobs_tick()
-                self.assertEqual(len(rerun_calls), 1)
-
-                # 3. Completion polls job and triggers rerun
-                synth_future = concurrent.futures.Future()
-                synth_future.set_result({"ok": True, "transcript": "[00:00] Student: Mocked synthesis"})
-                fake_state.full_pipeline_future = None
-                fake_state.synthesis_future = synth_future
+                self.assertEqual(FakeSt.rerun.call_count, 1)
+                future.set_result({"ok": True, "lesson_dir": state.lesson_dir})
                 app._poll_background_jobs_tick()
-                self.assertEqual(len(rerun_calls), 2)
-                self.assertEqual(fake_state.synthesis_transcript, "[00:00] Student: Mocked synthesis")
-                self.assertIsNone(fake_state.synthesis_future)
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
+                self.assertEqual(FakeSt.rerun.call_count, 2)
+                self.assertEqual(state.completed_background_jobs["job-a"]["lesson_dir"], lesson_dir)
+                self.assertTrue(state.lesson_dir.endswith("viewed"))
 
-    def test_completed_legacy_jobs_defer_reopen_during_active_or_paused_recording(self):
-        root = tempfile.mkdtemp(prefix="esl_phase1_defer_")
-        try:
-            active_dir = os.path.join(root, "live_alice")
-            past_dir = os.path.join(root, "past_bob")
-            os.makedirs(active_dir, exist_ok=True)
-            os.makedirs(past_dir, exist_ok=True)
-            lesson_library.write_lesson_meta(past_dir, student="Bob", recorded="2026-11-28 10:00")
-            with open(os.path.join(past_dir, "words.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "words": [{"source": "student", "word": "Done.", "start": 0.0, "end": 0.5}]}, f)
-
-            dg_future = concurrent.futures.Future()
-            dg_future.set_result({"ok": True, "lesson_dir": past_dir, "counts": {"student": 1}})
-            fp_future = concurrent.futures.Future()
-            fp_future.set_result({"ok": True, "lesson_dir": past_dir, "counts": {"student": 1}})
-
-            fake_state = FakeSessionState(
-                lesson_state="recording",
-                lesson_dir=active_dir,
-                lesson_loaded=False,
-                deepgram_batch_future=dg_future,
-                deepgram_batch_error="",
-                deepgram_batch_note="",
-                full_pipeline_future=fp_future,
-                full_pipeline_error="",
-                full_pipeline_note="",
-                deferred_completed_job=None,
-                deepgram_streamers={},
-                gladia_streamers={},
-                assemblyai_streamers={},
-                lesson_recorders={},
-                live_feedback={},
-                live_feedback_futures={},
-                live_feedback_windows=[],
-                live_feedback_was_on=False,
-                live_feedback_calls=0,
-                live_feedback_errors=0,
-                deepseek_utterances={},
-                deepseek_utterance_futures={},
-            )
-            fake_st = type("FakeSt", (), {"session_state": fake_state})()
-            with patch.object(app, "st", fake_st), \
-                 patch.object(live_runtime, "get_active_session", return_value=None), \
-                 patch.object(app, "load_lesson_into_session") as mock_load:
-                # 1. Recording active: Deepgram batch must defer, NOT hijack lesson or kill streams
-                app.poll_deepgram_batch_job()
-                mock_load.assert_not_called()
-                self.assertEqual(fake_state.lesson_dir, active_dir)
-                self.assertEqual(fake_state.lesson_state, "recording")
-                self.assertEqual(fake_state.deferred_completed_job["lesson_dir"], past_dir)
-
-                # 2. Paused: Full pipeline must also defer
-                fake_state.lesson_state = "paused"
-                app.poll_full_pipeline_job()
-                mock_load.assert_not_called()
-                self.assertEqual(fake_state.deferred_completed_job["kind"], "full_pipeline")
-                self.assertIn("deferred", fake_state.full_pipeline_note.lower())
-
-                # 3. Still unsafe while ended with active_dir open (don't clobber just-ended lesson)
-                fake_state.lesson_state = "ended"
-                self.assertFalse(app.apply_deferred_completed_job_if_safe())
-                mock_load.assert_not_called()
-
-                # 4. Safe once idle with no lesson open: auto-reopens deferred lesson
-                fake_state.lesson_state = "idle"
-                fake_state.lesson_dir = None
-                self.assertTrue(app.apply_deferred_completed_job_if_safe())
-                mock_load.assert_called_once_with(past_dir)
-                self.assertIsNone(fake_state.deferred_completed_job)
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
+    def test_distinct_completed_jobs_never_replace_active_or_just_ended_lesson(self):
+        state = FakeSessionState(lesson_dir="recording", lesson_state="recording", background_jobs={})
+        operations = [
+            ("synthesis", "one", "paused"), ("replicate", "two", "recording"),
+            ("full_pipeline", "three", "ended"), ("deepgram_batch", "four", "ended"),
+        ]
+        for kind, target, _ in operations:
+            future = concurrent.futures.Future()
+            future.set_result({"ok": True, "lesson_dir": "incorrect", "transcript": target})
+            state[f"{kind}_future"] = future
+            state.background_jobs[kind] = {
+                "id": kind, "lesson_dir": target, "audio_path": f"{target}/student.wav",
+            }
+        with patch.object(app, "st", type("FakeSt", (), {"session_state": state})), \
+             patch.object(app, "load_lesson_into_session") as load:
+            for kind, target, phase in operations:
+                state.lesson_state = phase
+                self.assertTrue(app._poll_background_job(kind))
+                self.assertEqual(state.completed_background_jobs[kind]["lesson_dir"], target)
+                self.assertEqual(state.lesson_dir, "recording")
+            load.assert_not_called()
+        self.assertEqual(len(state.completed_background_jobs), 4)
 
     def test_compact_context_strip_and_split_divider_markup(self):
         identity = {
@@ -686,6 +608,50 @@ class BackgroundJobPollingTests(unittest.TestCase):
 
 
 class AppTestRoundTripTests(unittest.TestCase):
+    def test_load_canonical_only_lesson_after_compatibility_export_failure(self):
+        from streamlit.testing.v1 import AppTest
+
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            audio_dir = root / "audio"
+            lesson_dir = audio_dir / "recovered"
+            words = [{"source": "student", "word": "Recovered lesson words.", "start": 0, "end": 1}]
+            saved = transcript_persistence.publish_transcript_snapshot(
+                lesson_dir, lesson_id="synthetic-recovery", consensus_words=words,
+                transcript_text="Recovered lesson words.", final=True,
+            )
+            with patch.object(transcript_persistence, "atomic_write_json", side_effect=OSError("Export failed")):
+                with self.assertRaisesRegex(OSError, "Export failed"):
+                    transcript_persistence.export_canonical_files(lesson_dir, saved["snapshot"])
+            revision_file = lesson_dir / transcript_persistence.REVISION_FILE
+            revision_bytes = revision_file.read_bytes()
+            lesson_library.write_lesson_meta(lesson_dir, student="Recovery fixture")
+
+            with (
+                patch.dict(os.environ, {"ESL_SKIP_AUTO_RENDER": "1", "ESL_TEACHING_VAULT_ROOT": str(root / "vault")}),
+                patch.object(app, "AUDIO_DIR", str(audio_dir)),
+                patch.object(app, "audio_recorder_component", return_value=None),
+                patch.object(app, "live_feedback_client") as paid_client,
+                patch.object(live_runtime, "ensure_ingestion_server"),
+                patch.object(lesson_library, "load_students", return_value=["Test"]),
+                patch.object(lesson_library, "OBSIDIAN_STUDENTS_DIR", str(root / "vault")),
+            ):
+                at = AppTest.from_string("import app\napp.render_app()").run()
+                at.button(key="btn_toggle_workspace_view").click().run()
+                self.assertEqual(at.selectbox(key="load_lesson_choice").value, str(lesson_dir))
+                self.assertTrue(next(b for b in at.button if b.label == "Load & Transcribe (Full Pipeline)").disabled)
+                next(b for b in at.button if b.label == "Load lesson").click().run()
+                self.assertTrue(at.session_state["lesson_loaded"])
+                self.assertEqual(at.session_state["lesson_words"], words)
+                at.button(key="btn_toggle_workspace_view").click().run()
+                transcript = next(el.value for el in at.markdown if 'id="live-transcript-pane"' in el.value)
+                self.assertIn("Recovered lesson words.", transcript)
+                self.assertFalse(at.exception, str(at.exception))
+                paid_client.assert_not_called()
+            self.assertEqual(revision_file.read_bytes(), revision_bytes)
+            self.assertFalse((lesson_dir / "words_consensus.json").exists())
+            self.assertFalse((lesson_dir / "transcript.txt").exists())
+
     def test_view_round_trip_preserves_full_tools_state_and_triggers_no_model_calls(self):
         from streamlit.testing.v1 import AppTest
 

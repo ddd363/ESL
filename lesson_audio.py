@@ -63,12 +63,17 @@ class TrackRecorder:
         # drained yet, and must be equal once close() returns.
         self.bytes_queued = 0
         self.bytes_written = 0
+        self.bytes_dropped = 0
+        self.backpressure_count = 0
+        self.incomplete_reason = None
         self.closed = False
         self.process = None
         self.wav_file = None
         self._lock = threading.Lock()
         self._queue = collections.deque(maxlen=QUEUE_MAX_CHUNKS)
         self._queue_event = threading.Event()
+        self._drained_event = threading.Event()
+        self._drained_event.set()
         self._stop = threading.Event()
         self.dropped_chunks = 0
 
@@ -130,27 +135,55 @@ class TrackRecorder:
     def write(self, chunk_bytes):
         """Queue PCM. Never blocks, never raises: this is on the lesson path."""
         if self.closed or self.error or not chunk_bytes:
-            return
+            return False
         with self._lock:
+            if self.closed or self.error:
+                return False
             if len(self._queue) == self._queue.maxlen:
-                self.dropped_chunks += 1
-                self.bytes_queued -= len(self._queue[0])
+                self.backpressure_count += 1
+                return False
             self._queue.append(chunk_bytes)
             self.bytes_queued += len(chunk_bytes)
+            self._drained_event.clear()
         self._queue_event.set()
+        return True
+
+    def drain(self, timeout=WRITE_STALL_S):
+        """Wait up to timeout seconds for already-queued chunks to reach the sink."""
+        if self.error:
+            return False
+        thread = getattr(self, "_thread", None)
+        if thread is None:
+            return self.bytes_written == self.bytes_queued and self.bytes_dropped == 0
+        self._queue_event.set()
+        if not self._drained_event.wait(timeout=timeout):
+            return False
+        return (
+            not self.error
+            and self.bytes_dropped == 0
+            and self.bytes_written == self.bytes_queued
+        )
 
     # -- the writer thread's side ---------------------------------------
     def _writer_loop(self):
         while not self._stop.is_set() or self._queue:
-            self._queue_event.wait(0.25)
             self._queue_event.clear()
+            drained_any = False
             while True:
                 with self._lock:
                     if not self._queue:
+                        self._drained_event.set()
                         break
                     chunk = self._queue.popleft()
+                drained_any = True
                 if not self._emit(chunk):
+                    self._drained_event.set()
                     return
+            if not self._stop.is_set() and not drained_any:
+                self._queue_event.wait(0.25)
+        with self._lock:
+            if not self._queue:
+                self._drained_event.set()
 
     def _emit(self, chunk):
         try:
@@ -184,20 +217,30 @@ class TrackRecorder:
         writer thread is behind is not something they should have to think
         about.
         """
-        return self._seconds(self.bytes_queued)
+        return self._seconds(self.bytes_queued - self.bytes_dropped)
 
-    def close(self):
+    def close(self, timeout=WRITE_STALL_S):
         """Finish the file. Safe to call more than once."""
         if self.closed:
-            return
-        self.closed = True
+            return getattr(self, "_close_summary", {"ok": not bool(self.error), "error": self.error})
+        with self._lock:
+            self.closed = True
         self._stop.set()
         self._queue_event.set()
+        wait_s = WRITE_STALL_S if timeout is None else max(0.05, float(timeout))
         thread = getattr(self, "_thread", None)
         if thread is not None:
-            thread.join(timeout=WRITE_STALL_S)
+            thread.join(timeout=wait_s)
+            if thread.is_alive() or self._queue:
+                self.incomplete_reason = self.incomplete_reason or "writer_drain_timeout"
+                if not self.error:
+                    self.error = "Audio writer timed out before draining all queued samples."
         try:
             if self.process is not None:
+                if thread is not None and thread.is_alive():
+                    # Release a blocked pipe writer before attempting stdin.close().
+                    self.process.kill()
+                    thread.join(timeout=wait_s)
                 try:
                     if self.process.stdin:
                         self.process.stdin.close()
@@ -214,21 +257,59 @@ class TrackRecorder:
                 except Exception:
                     pass
                 try:
-                    self.process.wait(timeout=WRITE_STALL_S)
+                    rc = self.process.wait(timeout=wait_s)
+                    if rc not in (0, None) and not self.error:
+                        self.incomplete_reason = self.incomplete_reason or f"encoder_exit_{rc}"
+                        self.error = f"Audio encoder exited with status {rc}."
                 except subprocess.TimeoutExpired:
+                    self.incomplete_reason = self.incomplete_reason or "encoder_exit_timeout"
+                    if not self.error:
+                        self.error = "Audio encoder timed out while finalizing."
                     self.process.kill()
             elif self.wav_file is not None:
                 self._write_wav_header(self.bytes_written)
                 self.wav_file.close()
         except Exception as e:
+            self.incomplete_reason = self.incomplete_reason or "close_exception"
             self.error = str(e)
+        if self.bytes_dropped > 0 and not self.incomplete_reason:
+            self.incomplete_reason = "writer_queue_dropped"
+            if not self.error:
+                self.error = f"Audio writer queue dropped {self.dropped_chunks} chunk(s)."
+        if self.bytes_written + self.bytes_dropped < self.bytes_queued and not self.incomplete_reason:
+            self.incomplete_reason = "unwritten_bytes"
+            if not self.error:
+                self.error = "Not all queued audio bytes reached disk."
+        size_on_disk = os.path.getsize(self.path) if os.path.exists(self.path) else 0
+        summary = {
+            "ok": (
+                not bool(self.error)
+                and self.dropped_chunks == 0
+                and self.bytes_dropped == 0
+                and self.bytes_written == self.bytes_queued
+            ),
+            "source": self.source,
+            "path": self.path,
+            "bytes_queued": self.bytes_queued,
+            "bytes_written": self.bytes_written,
+            "bytes_dropped": self.bytes_dropped,
+            "backpressure_count": self.backpressure_count,
+            "dropped_chunks": self.dropped_chunks,
+            "size_on_disk": size_on_disk,
+            "error": self.error,
+            "incomplete_reason": self.incomplete_reason,
+        }
+        self._close_summary = summary
         self.on_event(
             "lesson_recorder_close",
             source=self.source, path=self.path,
             bytes=self.bytes_written,
             seconds=round(self.seconds_written, 1),
             bytes_queued=self.bytes_queued,
+            bytes_dropped=self.bytes_dropped,
             dropped_chunks=self.dropped_chunks,
-            size_on_disk=os.path.getsize(self.path) if os.path.exists(self.path) else 0,
+            size_on_disk=size_on_disk,
             error=self.error,
+            incomplete_reason=self.incomplete_reason,
         )
+        return summary

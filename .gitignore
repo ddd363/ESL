@@ -31,6 +31,7 @@ outputs/*.json
 outputs/*.jsonl
 outputs/*.csv
 outputs/transcript.txt
+live_monitor.json
 outputs/*monitoring*
 outputs/*observations*
 outputs/*diagnostic*

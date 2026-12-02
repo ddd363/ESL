@@ -14,6 +14,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import lesson_library as ll
+import transcript_persistence
 
 
 def touch(path):
@@ -111,6 +112,29 @@ class ListLessonsTests(unittest.TestCase):
         self.assertEqual([e["name"] for e in entries], ["old"])
         self.assertTrue(entries[0]["has_words"])
         self.assertEqual(entries[0]["tracks"], {})
+
+    def test_canonical_only_lesson_has_transcript_and_consensus_words(self):
+        folder = os.path.join(self.root, "recovered")
+        words = [{"source": "student", "word": "Recovered", "start": 0, "end": 1}]
+        transcript_persistence.publish_transcript_snapshot(
+            folder, consensus_words=words, transcript_text="Recovered", final=True,
+        )
+        touch(os.path.join(self.root, "legacy", "transcript.txt"))
+        os.utime(os.path.join(self.root, "legacy", "transcript.txt"), (1_000_000, 1_000_000))
+
+        entries = ll.list_lessons(self.root)
+
+        self.assertEqual([entry["name"] for entry in entries], ["recovered", "legacy"])
+        self.assertTrue(entries[0]["has_words"])
+        self.assertTrue(entries[0]["has_transcript"])
+        self.assertEqual(entries[0]["tracks"], {})
+
+    def test_invalid_canonical_only_file_is_skipped_with_legacy_fallback_intact(self):
+        touch(os.path.join(self.root, "invalid", transcript_persistence.REVISION_FILE))
+        touch(os.path.join(self.root, "legacy", transcript_persistence.REVISION_FILE))
+        touch(os.path.join(self.root, "legacy", "transcript.txt"))
+
+        self.assertEqual([entry["name"] for entry in ll.list_lessons(self.root)], ["legacy"])
 
     def test_empty_and_hidden_folders_are_skipped(self):
         os.makedirs(os.path.join(self.root, "empty"))

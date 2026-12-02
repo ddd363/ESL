@@ -310,6 +310,7 @@
       </div>
       <div id="deviceWarning"></div>
       <div id="error"></div>
+      <div id="recordingRecovery" hidden></div>
       <div id="fallbackMicDrawer">
         <div id="deviceRow">
           <div class="input-party">
@@ -470,11 +471,47 @@
         }
       }
 
+      function parentController(win, name) {
+        const controllers = win.__eslParentControllers ||= {};
+        const previous = controllers[name];
+        if (previous?.owner === document) return null;
+        previous?.dispose();
+
+        const abort = new win.AbortController();
+        const cleanup = [];
+        const controller = {
+          owner: document,
+          cleanup,
+          listen(target, type, handler, options = {}) {
+            const normalized = typeof options === "boolean" ? {capture: options} : options;
+            target.addEventListener(type, handler, {...normalized, signal: abort.signal});
+          },
+          dispose() {
+            abort.abort();
+            for (const close of cleanup) close();
+            if (controllers[name] === controller) delete controllers[name];
+          },
+        };
+        controllers[name] = controller;
+        window.addEventListener("pagehide", event => {
+          if (!event.persisted) controller.dispose();
+        }, {once: true});
+        return controller;
+      }
+
+      function decodeBase64Utf8(b64) {
+        if (!b64) return "";
+        return new TextDecoder("utf-8").decode(Uint8Array.from(atob(b64), char => char.charCodeAt(0)));
+      }
+
       function mountParentMicPopover() {
         try {
           const win = window.parent;
           if (!win || !win.document || !win.document.body) return;
           const doc = win.document;
+          const controller = parentController(win, "microphones");
+          if (!controller) return;
+          const {listen} = controller;
 
           const existing = doc.getElementById("mic-settings-popover");
           if (existing) {
@@ -534,23 +571,22 @@
 
           const closeBtn = pop.querySelector("#mic-settings-close-btn");
           if (closeBtn) {
-            closeBtn.addEventListener("click", (e) => {
+            listen(closeBtn, "click", (e) => {
               e.stopPropagation();
               setMicPopoverOpen(false);
             });
           }
 
-          if (!win.__micPopoverListenersBound) {
-            win.__micPopoverListenersBound = true;
-            win.addEventListener("resize", () => {
+          {
+            listen(win, "resize", () => {
               if (win.__repositionMicPopover) win.__repositionMicPopover();
             });
-            doc.addEventListener("keydown", (e) => {
+            listen(doc, "keydown", (e) => {
               if (e.key === "Escape" && win.__closeMicPopover) {
                 win.__closeMicPopover();
               }
             });
-            doc.addEventListener("mousedown", (e) => {
+            listen(doc, "mousedown", (e) => {
               const p = doc.getElementById("mic-settings-popover");
               if (!p || p.hidden) return;
               if (p.contains(e.target)) return;
@@ -559,6 +595,11 @@
           }
           win.__repositionMicPopover = positionParentMicPopover;
           win.__closeMicPopover = () => setMicPopoverOpen(false);
+          controller.cleanup.push(() => {
+            pop.remove();
+            delete win.__repositionMicPopover;
+            delete win.__closeMicPopover;
+          });
         } catch (e) {
           parentMicPopover = null;
         }
@@ -634,14 +675,64 @@
         source.consecutiveFailures = 0;
         source.mediaRecorder = null;
         source.mediaChunks = [];
+        source.clientDroppedSeqs = [];
         source.mediaMimeType = "";
       }
 
       let pythonDisableStart = false;
       let pythonStudentName = "";
+      let captureToken = "";
+      let capture = null;
+      let controlSequence = 0;
+      let endControlSequence = null;
+      let startOwner = null;
+      let heartbeatTimer = null;
+      let transitionError = "";
+      const recovery = document.getElementById("recordingRecovery");
+      const backupUrls = [];
+      const DRAIN_TIMEOUT_MS = 5500;
+      const BACKUP_UPLOAD_LIMIT = 10 * 1024 * 1024;
+      const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+      function authorization() {
+        return {Authorization: `Bearer ${captureToken}`};
+      }
+
+      function matchesCapture(ack) {
+        return ack.ok === true && ack.lesson_id === capture?.lesson_id
+          && ack.generation === capture?.generation;
+      }
+
+      async function captureRequest(path, data, timeout = 8500) {
+        const response = await fetch(`${INGESTION_SERVER_URL}${path}`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json", ...authorization()},
+          signal: AbortSignal.timeout(timeout),
+          body: JSON.stringify(data),
+        });
+        const ack = await response.json();
+        if (!response.ok || ack.ok !== true) {
+          const error = new Error(ack.error || "Audio server rejected the request.");
+          error.status = response.status;
+          throw error;
+        }
+        return ack;
+      }
+
+      async function control(action, sequence, data = {}) {
+        const ack = await captureRequest(`/lesson/${action}`, {...capture, ...data, control_seq: sequence});
+        const expected = {pause: "paused", resume: "recording", end: "ended"}[action];
+        if (!matchesCapture(ack) || ack.state !== expected || ack.control_seq !== sequence) {
+          throw new Error("The audio server returned an unexpected recording acknowledgement.");
+        }
+        return ack;
+      }
       window.addEventListener("message", (event) => {
-        if (event.data && event.data.type === "streamlit:render") {
+        if (event.source === window.parent && event.data?.type === "streamlit:render") {
           const args = event.data.args;
+          if (typeof args?.capture_token === "string") {
+            captureToken = args.capture_token;
+          }
           if (args && typeof args.disable_start === "boolean") {
             pythonDisableStart = args.disable_start;
             setUiState();
@@ -668,10 +759,12 @@
         recorderEl.classList.toggle("paused", lessonState === "paused");
         startBtn.hidden = !isIdle;
         startBtn.disabled = pythonDisableStart || !isIdle;
+        const canRetryEnd = lessonState === "finalization_failed";
         pauseBtn.hidden = !isActive;
         pauseBtn.disabled = !isActive;
-        stopBtn.hidden = !isActive;
-        stopBtn.disabled = !isActive;
+        stopBtn.hidden = !isActive && !canRetryEnd;
+        stopBtn.disabled = !isActive && !canRetryEnd;
+        stopBtn.textContent = canRetryEnd ? "Retry End" : "End";
         pauseBtn.textContent = lessonState === "paused" ? "Resume" : "Pause";
         pauseBtn.title = lessonState === "paused" ? "Resume recording (Space)" : "Pause recording (Space)";
         requestAnimationFrame(updateFrameHeight);
@@ -711,6 +804,7 @@
 
       function updateTimerStatus() {
         const elapsed = Math.max(0, Math.floor(currentActiveMs() / 1000));
+        if (transitionError) return;
         if (lessonState === "recording") {
           setStatus(`● ${formatElapsed(elapsed)}`);
         } else if (lessonState === "paused") {
@@ -1283,51 +1377,55 @@
         return new Uint8Array(pcm.buffer);
       }
 
+      function canDrain() {
+        return capture && ["recording", "pausing", "finalizing"].includes(lessonState);
+      }
+
       async function drainOutbox(sourceName) {
         const source = sources[sourceName];
-        if (source.isDraining) {
-          return;
-        }
+        if (source.isDraining || !canDrain()) return;
         source.isDraining = true;
-        while (source.outboxQueue.length > 0 && lessonState === "recording") {
-          const item = source.outboxQueue[0];
-          try {
-            const resp = await fetch(`${INGESTION_SERVER_URL}/chunk`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/octet-stream",
-                "X-Track-Id": sourceName,
-                "X-Seq": String(item.seq),
-                "X-Sample-Rate": String(item.sampleRate),
-                "X-Timestamp": String(item.timestamp),
-              },
-              body: item.data,
-            });
-            if (resp.ok) {
-              source.outboxQueue.shift();
+        const owner = capture.owner;
+        try {
+          while (source.outboxQueue.length && canDrain() && capture.owner === owner) {
+            const item = source.outboxQueue[0];
+            try {
+              const resp = await fetch(`${INGESTION_SERVER_URL}/chunk`, {
+                method: "POST",
+                headers: {
+                  ...authorization(),
+                  "Content-Type": "application/octet-stream",
+                  "X-Capture-Owner": owner,
+                  "X-Lesson-Id": capture.lesson_id,
+                  "X-Capture-Generation": String(capture.generation),
+                  "X-Track-Id": sourceName,
+                  "X-Seq": String(item.seq),
+                  "X-Sample-Rate": String(item.sampleRate),
+                },
+                signal: AbortSignal.timeout(1250),
+                body: item.data,
+              });
+              const ack = await resp.json();
+              if (!resp.ok || !matchesCapture(ack) || ack.track !== sourceName
+                  || ack.seq !== item.seq || ack.samples !== item.data.byteLength / 2
+                  || !["accepted", "duplicate"].includes(ack.status)) {
+                throw new Error("Chunk acknowledgement did not match");
+              }
+              if (source.outboxQueue[0] === item) source.outboxQueue.shift();
               source.consecutiveFailures = 0;
-            } else {
-              source.consecutiveFailures = (source.consecutiveFailures || 0) + 1;
-              if (source.consecutiveFailures > 5) {
-                setStatus("Audio server connection degraded... Retrying");
+            } catch (err) {
+              source.consecutiveFailures += 1;
+              if (source.consecutiveFailures === 5 && lessonState === "recording") {
+                errorEl.textContent = "Audio delivery interrupted. Retrying buffered samples.";
+                updateFrameHeight();
               }
-              await new Promise((r) => setTimeout(r, 400));
+              await delay(200);
             }
-          } catch (err) {
-            console.warn(`[AudioRecorder] Ingestion POST /chunk failed for ${sourceName}:`, err);
-            source.consecutiveFailures = (source.consecutiveFailures || 0) + 1;
-            if (source.consecutiveFailures > 5) {
-              setStatus("Audio server unreachable... Buffering");
-              if (source.consecutiveFailures === 6) {
-                emitEvent("recorder_error", {
-                  message: `Audio ingestion server on ${INGESTION_SERVER_URL} unreachable. Chunks buffered in memory.`,
-                });
-              }
-            }
-            await new Promise((r) => setTimeout(r, 500));
           }
+        } finally {
+          source.isDraining = false;
+          if (canDrain() && capture.owner !== owner) drainOutbox(sourceName);
         }
-        source.isDraining = false;
       }
 
       function flushLiveChunk(sourceName, force = false) {
@@ -1350,17 +1448,13 @@
         if (!pcm16.length) {
           return;
         }
-        // Cap outbox queue at 60 items (30 seconds of audio)
+        const seq = source.liveChunkSeq++;
+        // Preserve the queued prefix, including the in-flight head.
         if (source.outboxQueue.length >= 60) {
-          source.outboxQueue.shift();
+          if (source.clientDroppedSeqs.length < 5000) source.clientDroppedSeqs.push(seq);
+          return;
         }
-        source.outboxQueue.push({
-          seq: source.liveChunkSeq,
-          data: pcm16,
-          sampleRate: sampleRate,
-          timestamp: Date.now(),
-        });
-        source.liveChunkSeq += 1;
+        source.outboxQueue.push({seq, data: pcm16, sampleRate});
         drainOutbox(sourceName);
       }
 
@@ -1388,6 +1482,8 @@
           const done = () => {
             if (!resolved) {
               resolved = true;
+              clearTimeout(timeout);
+              recorder.onstop = null;
               resolve();
             }
           };
@@ -1403,211 +1499,255 @@
       }
 
       async function startLesson() {
-        if (lessonState !== "idle") {
-          return;
-        }
-        // Both microphones always record and transcribe. Who is *shown* in the
-        // on-screen transcript is a display filter in the app, not a capture setting.
-        const allSources = Object.entries(sources);
-        for (const [, source] of allSources) {
-          source.liveChunkBuffers = [];
-          source.liveChunkSamples = 0;
-          source.liveChunkSeq = 0;
-          source.outboxQueue = [];
-          source.mediaChunks = [];
-        }
+        if (lessonState !== "idle" || pythonDisableStart || !captureToken) return;
+        lessonState = "starting";
+        setUiState();
+        setStatus("Starting…");
+        startOwner ||= crypto.randomUUID();
+        transitionError = "";
         errorEl.textContent = "";
+
+        const allSources = Object.entries(sources);
         try {
-          await Promise.all(allSources.map(([sourceName]) => initSource(sourceName)));
+          await Promise.all(allSources.map(([name]) => initSource(name)));
           const activeSources = allSources.filter(([, source]) => source.ready);
-          if (!activeSources.length) {
-            throw new Error("No microphone could be opened.");
-          }
-          // One mic failing must not cost you the whole lesson.
-          const failed = allSources.filter(([, source]) => !source.ready).map(([name]) => sources[name].label);
-          errorEl.textContent = failed.length
-            ? `Recording without the ${failed.join(" and ")} microphone — it could not be opened.`
-            : "";
-          for (const [, source] of activeSources) {
-            if (source.audioContext && source.audioContext.state === "suspended") {
-              await source.audioContext.resume();
+          if (!activeSources.length) throw new Error("No microphone could be opened.");
+
+          const sourcesConfig = Object.fromEntries(activeSources.map(([name, source]) => [name, source.audioContext.sampleRate]));
+          const modeUsed = activeSources.some(([, source]) => source.captureMode === "audio_worklet")
+            ? "audio_worklet" : "script_processor";
+          const student = pythonStudentName;
+          const startData = {owner: startOwner, student, sources: sourcesConfig, capture_mode: modeUsed};
+          let ack;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              ack = await captureRequest("/lesson/start", startData, 2200);
+              break;
+            } catch (err) {
+              if (attempt || err.status === 409) throw err;
             }
-            startMediaRecorder(source);
           }
+          if (!ack?.lesson_id || !Number.isInteger(ack.generation) || ack.state !== "recording") {
+            throw new Error("Could not verify the new recording.");
+          }
+          capture = {owner: startOwner, lesson_id: ack.lesson_id, generation: ack.generation};
+          controlSequence = 0;
+          endControlSequence = null;
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = setInterval(() => {
+            if (capture) captureRequest("/lesson/heartbeat", capture, 2000).catch(() => {});
+          }, 4000);
+
+          for (const url of backupUrls.splice(0)) URL.revokeObjectURL(url);
+          recovery.replaceChildren();
+          recovery.hidden = true;
+          for (const [, source] of activeSources) {
+            source.liveChunkBuffers = [];
+            source.liveChunkSamples = 0;
+            source.liveChunkSeq = 0;
+            source.outboxQueue = [];
+            source.clientDroppedSeqs = [];
+            source.consecutiveFailures = 0;
+            source.mediaChunks = [];
+            try {
+              startMediaRecorder(source);
+            } catch (err) {
+              emitEvent("media_recorder_error", {message: String(err)});
+            }
+          }
+          const failed = allSources.filter(([, source]) => !source.ready).map(([, source]) => source.label);
+          errorEl.textContent = failed.length ? `Recording without the ${failed.join(" and ")} microphone.` : "";
           lessonState = "recording";
           activeMs = 0;
           lastResumeMs = Date.now();
           setUiState();
-          setStatus("● 00:00");
+          updateTimerStatus();
           startTimer();
-
-          // Notify HTTP Ingestion Daemon
-          const sourcesConfig = Object.fromEntries(
-            activeSources.map(([sourceName, source]) => [sourceName, source.audioContext.sampleRate])
-          );
-          const activeModes = activeSources.map(([, s]) => s.captureMode || "script_processor");
-          const modeUsed = activeModes.includes("audio_worklet") ? "audio_worklet" : "script_processor";
-
-          let assignedLessonDir = null;
-          try {
-            const startResp = await fetch(`${INGESTION_SERVER_URL}/lesson/start`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                student: pythonStudentName,
-                capture_mode: modeUsed,
-                sources: sourcesConfig,
-              }),
-            });
-            if (startResp.ok) {
-              const startData = await startResp.json();
-              if (startData && startData.lesson_dir) {
-                assignedLessonDir = startData.lesson_dir;
-              }
-            }
-          } catch (err) {
-            console.warn("Could not notify ingestion server of start:", err);
-          }
-
           try {
             drawWaveform();
           } catch (err) {
-            emitEvent("waveform_error", { message: String(err) });
+            emitEvent("waveform_error", {message: String(err)});
           }
           emitEvent("lesson_started", {
-            lesson_dir: assignedLessonDir,
-            student: pythonStudentName,
-            sources: sourcesConfig,
-            capture_mode: modeUsed,
+            ...capture, lesson_dir: ack.lesson_dir, student, sources: sourcesConfig, capture_mode: modeUsed,
           });
         } catch (err) {
-          errorEl.textContent = "Microphone access denied or unavailable.";
+          allSources.forEach(([, source]) => cleanupSource(source));
+          if (err.status === 409) startOwner = null;
+          errorEl.textContent = err.message;
           setStatus("Not recording");
           lessonState = "idle";
           setUiState();
-          emitEvent("lesson_start_error", { message: String(err) });
+          emitEvent("lesson_start_error", {message: err.message});
         }
       }
 
-      function pauseLesson() {
-        if (lessonState !== "recording") {
-          return;
-        }
-        for (const [sourceName, source] of Object.entries(sources)) {
-          if (source.ready) {
-            flushLiveChunk(sourceName, true);
-            if (source.mediaRecorder && source.mediaRecorder.state === "recording") {
-              try {
-                source.mediaRecorder.pause();
-              } catch (err) {
-                // ignore
-              }
-            }
-          }
-        }
+      function stopSampling(state) {
         activeMs = currentActiveMs();
         lastResumeMs = null;
-        lessonState = "paused";
+        lessonState = state;
         setUiState();
-        updateTimerStatus();
-
-        fetch(`${INGESTION_SERVER_URL}/lesson/pause`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        }).catch((err) => console.warn("Could not notify ingestion server of pause:", err));
-
-        emitEvent("lesson_paused", { active_seconds: Math.floor(activeMs / 1000) });
+        for (const [name, source] of Object.entries(sources)) {
+          if (source.ready) flushLiveChunk(name, true);
+        }
       }
 
-      function resumeLesson() {
-        if (lessonState !== "paused") {
+      async function drainBoundary(activeSources) {
+        const deadline = Date.now() + DRAIN_TIMEOUT_MS;
+        while (activeSources.some(([, source]) => source.outboxQueue.length) && Date.now() < deadline) {
+          for (const [name] of activeSources) drainOutbox(name);
+          await delay(35);
+        }
+        return {
+          expected_seqs: Object.fromEntries(activeSources.map(([name, source]) => [name, source.liveChunkSeq])),
+          client_dropped_seqs: Object.fromEntries(activeSources.map(([name, source]) => [
+            name, [...source.clientDroppedSeqs, ...source.outboxQueue.map(chunk => chunk.seq)],
+          ])),
+          allow_incomplete: activeSources.some(([, source]) =>
+            source.outboxQueue.length || source.clientDroppedSeqs.length),
+        };
+      }
+
+      async function pauseLesson() {
+        if (lessonState !== "recording") return;
+        stopSampling("pausing");
+        setStatus("Pausing…");
+        const activeSources = Object.entries(sources).filter(([, source]) => source.ready);
+        for (const [, source] of activeSources) {
+          if (source.mediaRecorder?.state === "recording") source.mediaRecorder.pause();
+        }
+        try {
+          const boundary = await drainBoundary(activeSources);
+          const ack = await control("pause", ++controlSequence, boundary);
+          transitionError = ack.complete ? "" : "Paused with unconfirmed audio.";
+          emitEvent("lesson_paused", {...capture, active_seconds: Math.floor(activeMs / 1000)});
+        } catch (err) {
+          transitionError = "Pause unconfirmed. Resume or end to retry delivery.";
+        }
+        errorEl.textContent = transitionError;
+        lessonState = "paused";
+        setUiState();
+        if (transitionError) setStatus("⏸ Paused");
+        else updateTimerStatus();
+      }
+
+      async function resumeLesson() {
+        if (lessonState !== "paused") return;
+        lessonState = "resuming";
+        setUiState();
+        try {
+          await control("resume", ++controlSequence);
+        } catch (err) {
+          lessonState = "paused";
+          errorEl.textContent = err.message;
+          setUiState();
           return;
         }
+        transitionError = "";
+        errorEl.textContent = "";
         for (const source of Object.values(sources)) {
-          if (source.ready && source.mediaRecorder && source.mediaRecorder.state === "paused") {
-            try {
-              source.mediaRecorder.resume();
-            } catch (err) {
-              // ignore
-            }
-          }
+          if (source.mediaRecorder?.state === "paused") source.mediaRecorder.resume();
         }
         lastResumeMs = Date.now();
         lessonState = "recording";
         setUiState();
         updateTimerStatus();
+        for (const name of Object.keys(sources)) drainOutbox(name);
+        emitEvent("lesson_resumed", {...capture, active_seconds: Math.floor(activeMs / 1000)});
+      }
 
-        fetch(`${INGESTION_SERVER_URL}/lesson/resume`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        }).catch((err) => console.warn("Could not notify ingestion server of resume:", err));
-
-        emitEvent("lesson_resumed", { active_seconds: Math.floor(activeMs / 1000) });
+      async function saveBrowserBackups(activeSources, complete) {
+        const audio = {};
+        const backup = {};
+        await Promise.all(activeSources.map(async ([name, source]) => {
+          const blob = new Blob(source.mediaChunks, {type: source.mediaMimeType || "audio/webm"});
+          backup[name] = {bytes: blob.size, mime: blob.type, uploaded: false};
+          if (!blob.size) return;
+          if (blob.size <= BACKUP_UPLOAD_LIMIT) {
+            try {
+              audio[name] = {b64: await blobToBase64(blob), mime: blob.type, bytes: blob.size};
+              backup[name].uploaded = true;
+            } catch (err) {
+              emitEvent("lesson_audio_encode_error", {source: name, message: String(err)});
+            }
+          }
+          if (!complete || !backup[name].uploaded) {
+            const url = URL.createObjectURL(blob);
+            backupUrls.push(url);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `${name}-backup.${blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"}`;
+            link.textContent = `Download ${name} backup`;
+            recovery.append(link, " ");
+            recovery.hidden = false;
+          }
+        }));
+        return {audio, backup};
       }
 
       async function endLesson() {
-        if (lessonState !== "recording" && lessonState !== "paused") {
+        if (!["recording", "paused", "finalization_failed"].includes(lessonState)) return;
+        endControlSequence ??= ++controlSequence;
+        stopSampling("finalizing");
+        stopTimer();
+        setStatus("Saving…");
+        const activeSources = Object.entries(sources).filter(([, source]) => source.ready);
+        const backupStopped = Promise.all(activeSources.map(([, source]) => stopMediaRecorder(source)));
+        const endBoundary = await drainBoundary(activeSources);
+        let result;
+        try {
+          result = await control("end", endControlSequence, endBoundary);
+        } catch (err) {
+          if (err.status === 409) {
+            try {
+              result = await control("end", endControlSequence, {...endBoundary, allow_incomplete: true});
+            } catch (retryError) {
+              // The same owned End request can be retried after a lost response.
+            }
+          }
+        }
+        await backupStopped;
+        if (!result) {
+          lessonState = "finalization_failed";
+          setStatus("Save unconfirmed");
+          errorEl.textContent = "Audio is retained for a retry. Click Retry End.";
+          if (recovery.hidden) await saveBrowserBackups(activeSources, false);
+          setUiState();
           return;
         }
-        const activeSources = Object.entries(sources).filter(([, source]) => source.ready);
-        const totalActiveSeconds = Math.floor(currentActiveMs() / 1000);
-        lessonState = "idle";
-        stopTimer();
-        activeMs = 0;
-        lastResumeMs = null;
-        setUiState();
-        setStatus("Saving lesson...");
-        if (animationId) {
-          cancelAnimationFrame(animationId);
-          animationId = null;
-        }
-        for (const [sourceName] of activeSources) {
-          flushLiveChunk(sourceName, true);
-        }
+
+        const {audio, backup} = await saveBrowserBackups(activeSources, result.complete);
+        emitEvent("lesson_ended", {
+          ...capture, lesson_dir: result.lesson_dir, active_seconds: Math.floor(activeMs / 1000),
+          complete: result.complete, audio, backup,
+        });
+        for (const [, source] of Object.entries(sources)) cleanupSource(source);
         clearWaveform();
-
-        fetch(`${INGESTION_SERVER_URL}/lesson/end`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        }).catch((err) => console.warn("Could not notify ingestion server of end:", err));
-
-        const audioPayload = {};
-        try {
-          for (const [sourceName, source] of activeSources) {
-            await stopMediaRecorder(source);
-            if (source.mediaChunks.length) {
-              const blob = new Blob(source.mediaChunks, { type: source.mediaMimeType || "audio/webm" });
-              // Guard: omit giant base64 payloads to avoid freezing/disconnecting Streamlit WebSocket;
-              // server-side TrackRecorder already continuously records full Ogg/Opus audio to disk.
-              if (blob.size <= 10 * 1024 * 1024) {
-                try {
-                  audioPayload[sourceName] = {
-                    b64: await blobToBase64(blob),
-                    mime: source.mediaMimeType || "audio/webm",
-                    bytes: blob.size,
-                  };
-                } catch (err) {
-                  emitEvent("lesson_audio_encode_error", { source: sourceName, message: String(err) });
-                }
-              }
-            }
-            source.mediaChunks = [];
-          }
-        } finally {
-          for (const [, source] of Object.entries(sources)) {
-            cleanupSource(source);
-          }
-          setStatus("Ended");
-          emitEvent("lesson_ended", {
-            active_seconds: totalActiveSeconds,
-            sources: activeSources.map(([sourceName]) => sourceName),
-            audio: audioPayload,
-          });
-        }
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+        capture = null;
+        startOwner = null;
+        lessonState = "idle";
+        setUiState();
+        setStatus(result.complete ? "Ended" : "Saved incomplete");
+        errorEl.textContent = result.complete ? "" : (result.finalization_error || "Some audio could not be saved.");
       }
+
+      // A document reload cannot carry over the MediaStreams. Try to close the
+      // old capture explicitly as incomplete, without granting a different tab ownership.
+      window.addEventListener("pagehide", () => {
+        if (!capture) return;
+        const expected_seqs = Object.fromEntries(Object.entries(sources).filter(([, source]) => source.ready)
+          .map(([name, source]) => [name, source.liveChunkSeq + Number(source.liveChunkSamples > 0)]));
+        fetch(`${INGESTION_SERVER_URL}/lesson/end`, {
+          method: "POST", keepalive: true,
+          headers: {"Content-Type": "application/json", ...authorization()},
+          body: JSON.stringify({
+            ...capture, control_seq: ++controlSequence, expected_seqs, allow_incomplete: true, interrupted: true,
+          }),
+        }).catch(() => {});
+      });
+
 
       for (const [sourceName, source] of Object.entries(sources)) {
         if (source.loopbackEl) {
@@ -1694,6 +1834,9 @@
           const win = window.parent;
           if (!win || !win.document) return;
           const doc = win.document;
+          const controller = parentController(win, "feedback");
+          if (!controller) return;
+          const {listen} = controller;
 
           let pop = doc.getElementById("fb-popup");
           if (!pop) {
@@ -1725,11 +1868,18 @@
             });
           }
 
+          controller.cleanup.push(() => {
+            clearTimeout(hideTimer);
+            stopPopupObserver();
+            clearActivePinnedClass();
+            pop.remove();
+          });
+
           let fbPopupObserver = null;
           function startPopupObserver() {
             if (fbPopupObserver) return;
             const targetRoot = doc.querySelector(".st-key-workspace_main") || doc.body;
-            fbPopupObserver = new MutationObserver(function () {
+            fbPopupObserver = new win.MutationObserver(function () {
               if (pop.classList.contains("show") && currentSentId) {
                 const updatedSent = doc.querySelector(`.sent[data-sent-id="${currentSentId}"]`);
                 if (updatedSent) {
@@ -1848,7 +1998,7 @@
           // Close button click
           if (closeBtn && !closeBtn.__bound) {
             closeBtn.__bound = true;
-            closeBtn.addEventListener("click", (e) => {
+            listen(closeBtn, "click", (e) => {
               e.stopPropagation();
               hide(true);
             });
@@ -1857,24 +2007,23 @@
           // Mouse entering/leaving popup
           if (!pop.__bound) {
             pop.__bound = true;
-            pop.addEventListener("mouseenter", () => {
+            listen(pop, "mouseenter", () => {
               isMouseOverPopup = true;
               if (hideTimer) {
                 clearTimeout(hideTimer);
                 hideTimer = null;
               }
             });
-            pop.addEventListener("mouseleave", () => {
+            listen(pop, "mouseleave", () => {
               isMouseOverPopup = false;
               scheduleHide(350);
             });
           }
 
-          if (!win.__fbPopupInstalled) {
-            win.__fbPopupInstalled = true;
+          {
 
             // Delegated mouseover for sentences
-            doc.addEventListener("mouseover", function (e) {
+            listen(doc, "mouseover", function (e) {
               const t = e.target;
               if (!t || !t.closest) return;
               const sent = t.closest(".sent.flagged, .sent.failed");
@@ -1887,7 +2036,7 @@
             }, true);
 
             // Delegated mouseout for sentences
-            doc.addEventListener("mouseout", function (e) {
+            listen(doc, "mouseout", function (e) {
               const t = e.target;
               if (!t || !t.closest) return;
               const sent = t.closest(".sent.flagged, .sent.failed");
@@ -1898,7 +2047,7 @@
             }, true);
 
             // Delegated click for pinning
-            doc.addEventListener("click", function (e) {
+            listen(doc, "click", function (e) {
               const t = e.target;
               if (!t || !t.closest) return;
               // If click is inside popup, don't dismiss
@@ -1923,29 +2072,28 @@
             }, true);
 
             // Escape key unpins
-            win.addEventListener("keydown", function (e) {
+            listen(win, "keydown", function (e) {
               if (e.key === "Escape") {
                 hide(true);
               }
             }, true);
 
             // Scroll in transcript pane updates position
-            doc.addEventListener("scroll", function (e) {
+            listen(doc, "scroll", function (e) {
               if (pop.classList.contains("show")) {
                 reposition();
               }
             }, true);
 
-            win.addEventListener("resize", function () {
+            listen(win, "resize", function () {
               if (pop.classList.contains("show")) {
                 reposition();
               }
             });
           }
 
-          if (!win.__copyButtonInstalled) {
-            win.__copyButtonInstalled = true;
-            doc.addEventListener("click", (e) => {
+          {
+            listen(doc, "click", (e) => {
               const btn = e.target && e.target.closest
                 ? e.target.closest("#copy-transcript-btn, .copy-transcript-btn, #copy-lesson-context-btn")
                 : null;
@@ -1963,18 +2111,9 @@
               }
               if (!text && b64) {
                 try {
-                  const binary = atob(b64);
-                  const bytes = new Uint8Array(binary.length);
-                  for (let i = 0; i < binary.length; i += 1) {
-                    bytes[i] = binary.charCodeAt(i);
-                  }
-                  text = new TextDecoder("utf-8").decode(bytes);
+                  text = decodeBase64Utf8(b64);
                 } catch (err) {
-                  try {
-                    text = decodeURIComponent(escape(atob(b64)));
-                  } catch (err2) {
-                    text = atob(b64);
-                  }
+                  return;
                 }
               }
               if (!text) return;
@@ -2035,23 +2174,12 @@
           if (!win || !win.document) return;
           const doc = win.document;
 
-          function decodeBase64Utf8(b64) {
-            if (!b64) return "";
-            try {
-              const binary = atob(b64);
-              const bytes = new Uint8Array(binary.length);
-              for (let i = 0; i < binary.length; i += 1) {
-                bytes[i] = binary.charCodeAt(i);
-              }
-              return new TextDecoder("utf-8").decode(bytes);
-            } catch (e) {
-              try {
-                return decodeURIComponent(escape(atob(b64)));
-              } catch (e2) {
-                return atob(b64);
-              }
-            }
+          const controller = parentController(win, "workspace");
+          if (!controller) {
+            win.__reconcileLiveWorkspace?.();
+            return;
           }
+          const {listen} = controller;
 
           let savedRatio = 0.60;
           try {
@@ -2067,8 +2195,12 @@
             savedScrollTop: 0,
             anchorTurnId: null,
             anchorTurnStart: null,
+            anchorTurnEnd: null,
+            anchorTurnSource: null,
             anchorOffsetPx: 0,
             feedbackScrollTop: 0,
+            feedbackSeen: null,
+            feedbackEvidenceOpen: new Set(),
             lessonKey: "",
             lastPaneEl: null,
             lastPaneSig: "",
@@ -2089,6 +2221,8 @@
           if (!Number.isFinite(state.preferredSplitRatio)) {
             state.preferredSplitRatio = savedRatio;
           }
+          state.feedbackEvidenceOpen ||= new Set();
+          state.feedbackSeen ??= null;
           win.__liveWorkspaceState = state;
 
           // --- Floating Health Diagnostics Popover ---
@@ -2153,9 +2287,6 @@
           }
           win.__closeHealthPopover = () => setHealthPopoverOpen(false);
 
-          // Context popover vertical offset & max-height are enforced via CSS in Live teaching.
-          function positionContextPopovers() {}
-
           // --- Split Ratio & Short-Viewport Fallback ---
           const SHORT_VIEWPORT_HEIGHT_PX = 320;
           const MIN_WORKSPACE_HEIGHT_PX = 184;
@@ -2211,7 +2342,7 @@
                 win.localStorage.setItem("esl_live_split_ratio", state.preferredSplitRatio.toFixed(3));
               } catch (e) {}
             }
-            const effective = computeEffectiveSplitRatio(state.preferredSplitRatio);
+            const effective = state.shortFallback ? 165 / (165 + 125) : computeEffectiveSplitRatio(state.preferredSplitRatio);
             state.effectiveSplitRatio = effective;
 
             const main = doc.querySelector(".st-key-workspace_main");
@@ -2229,6 +2360,11 @@
             if (divider && divider.getAttribute("aria-valuenow") !== String(topPct)) {
               divider.setAttribute("aria-valuenow", String(topPct));
             }
+            if (divider) {
+              divider.tabIndex = state.shortFallback ? -1 : 0;
+              if (state.shortFallback) divider.setAttribute("aria-disabled", "true");
+              else divider.removeAttribute("aria-disabled");
+            }
             const ratioLabel = doc.getElementById("live-split-ratio");
             if (ratioLabel) {
               const nextText = `${topPct}/${botPct}`;
@@ -2238,7 +2374,7 @@
             }
             const resetBtn = doc.getElementById("live-split-reset-btn");
             if (resetBtn) {
-              const isDefault = Math.abs(state.preferredSplitRatio - 0.60) < 0.015;
+              const isDefault = state.shortFallback || Math.abs(state.preferredSplitRatio - 0.60) < 0.015;
               if (resetBtn.hidden !== isDefault) {
                 resetBtn.hidden = isDefault;
               }
@@ -2264,6 +2400,8 @@
                 state.anchorTurnId = el.getAttribute("data-turn-id");
                 const rawStart = parseFloat(el.getAttribute("data-turn-start") || "");
                 state.anchorTurnStart = Number.isFinite(rawStart) ? rawStart : null;
+                state.anchorTurnEnd = Number(el.getAttribute("data-turn-end"));
+                state.anchorTurnSource = el.getAttribute("data-turn-source");
                 state.anchorOffsetPx = r.top - paneRect.top;
                 return;
               }
@@ -2279,17 +2417,23 @@
               const exact = pane.querySelector(`.live-turn[data-turn-id="${state.anchorTurnId.replace(/"/g, '\\"')}"]`);
               if (exact) return exact;
             }
-            if (state.anchorTurnStart !== null && Number.isFinite(state.anchorTurnStart)) {
-              const turns = pane.querySelectorAll(".live-turn[data-turn-start]");
-              for (let i = 0; i < turns.length; i += 1) {
-                const s = parseFloat(turns[i].getAttribute("data-turn-start") || "");
-                if (Number.isFinite(s) && s >= state.anchorTurnStart - 0.05) {
-                  return turns[i];
+            if (state.anchorTurnStart !== null && state.anchorTurnSource) {
+              let best = null;
+              let bestScore = -Infinity;
+              for (const turn of pane.querySelectorAll(".live-turn[data-turn-start]")) {
+                if (turn.dataset.turnSource !== state.anchorTurnSource) continue;
+                const start = Number(turn.dataset.turnStart);
+                const end = Number(turn.dataset.turnEnd);
+                const distance = Math.abs(start - state.anchorTurnStart);
+                const overlap = Math.min(end, state.anchorTurnEnd) - Math.max(start, state.anchorTurnStart);
+                if (overlap <= 0 && distance > 0.45) continue;
+                const score = overlap > 0 ? overlap + 1 : -distance;
+                if (score > bestScore) {
+                  bestScore = score;
+                  best = turn;
                 }
               }
-              if (turns.length > 0) {
-                return turns[turns.length - 1];
-              }
+              return best;
             }
             return null;
           }
@@ -2356,7 +2500,7 @@
           let observedPane = null;
           let observedFb = null;
           let observedWsMain = null;
-          let paneResizeObserver = win.__livePaneResizeObserver || null;
+          let paneResizeObserver = null;
 
           function ensureResizeObservation(pane, fbPane, wsMain) {
             if (typeof win.ResizeObserver === "undefined") return;
@@ -2373,7 +2517,6 @@
                   setFeedbackScrollProgrammatic(fb, state.feedbackScrollTop);
                 }
               });
-              win.__livePaneResizeObserver = paneResizeObserver;
             }
             if (observedPane && observedPane !== pane) {
               paneResizeObserver.unobserve(observedPane);
@@ -2405,14 +2548,13 @@
             syncHealthPopoverContent();
             evaluateShortFallback();
             applySplitRatio(state.preferredSplitRatio, false);
-            positionContextPopovers();
 
             const wsMain = doc.querySelector(".st-key-workspace_main");
             const pane = doc.getElementById("live-transcript-pane");
             if (pane) {
               const key = pane.getAttribute("data-lesson-key") || "";
               const turnCount = pane.getAttribute("data-turn-count") || "";
-              const sig = `${key}|${turnCount}|${pane.scrollHeight}|${pane.clientHeight}`;
+              const sig = `${key}|${pane.dataset.revision}|${turnCount}|${pane.scrollHeight}|${pane.clientHeight}`;
               const paneChanged = force || pane !== state.lastPaneEl || sig !== state.lastPaneSig;
 
               // Deliberately reset reading state when switching to a different lesson
@@ -2423,6 +2565,8 @@
                 state.anchorTurnStart = null;
                 state.anchorOffsetPx = 0;
                 state.feedbackScrollTop = 0;
+                state.feedbackSeen = null;
+                state.feedbackEvidenceOpen.clear();
               }
               if (key) {
                 state.lessonKey = key;
@@ -2445,9 +2589,20 @@
             if (fbPane) {
               if (force || fbPane !== state.lastFbEl) {
                 state.lastFbEl = fbPane;
+                for (const details of fbPane.querySelectorAll("details[data-observation]")) {
+                  details.open = state.feedbackEvidenceOpen.has(details.dataset.observation);
+                }
                 if (!isFeedbackUserIntent() && state.feedbackScrollTop > 0) {
                   setFeedbackScrollProgrammatic(fbPane, state.feedbackScrollTop);
                 }
+              }
+              const indicator = doc.getElementById("monitor-new-feedback");
+              if (indicator) {
+                const count = Number(indicator.dataset.count);
+                if (state.feedbackSeen === null || fbPane.scrollHeight - fbPane.clientHeight <= 12) {
+                  state.feedbackSeen = count;
+                }
+                indicator.hidden = count <= state.feedbackSeen;
               }
             } else {
               state.lastFbEl = null;
@@ -2457,11 +2612,10 @@
             syncFollowButton();
           }
 
-          if (!win.__liveWorkspaceInstalled) {
-            win.__liveWorkspaceInstalled = true;
+          {
 
             // --- Explicit User Scroll Intent Listeners ---
-            doc.addEventListener("wheel", (e) => {
+            listen(doc, "wheel", (e) => {
               const t = e.target;
               if (!t || !t.closest) return;
               if (t.closest("#live-transcript-pane")) {
@@ -2471,7 +2625,7 @@
               }
             }, { capture: true, passive: true });
 
-            doc.addEventListener("touchstart", (e) => {
+            listen(doc, "touchstart", (e) => {
               const t = e.target;
               if (!t || !t.closest) return;
               if (t.closest("#live-transcript-pane")) {
@@ -2481,7 +2635,7 @@
               }
             }, { capture: true, passive: true });
 
-            doc.addEventListener("touchmove", (e) => {
+            listen(doc, "touchmove", (e) => {
               const t = e.target;
               if (!t || !t.closest) return;
               if (t.closest("#live-transcript-pane")) {
@@ -2491,7 +2645,7 @@
               }
             }, { capture: true, passive: true });
 
-            doc.addEventListener("pointerdown", (e) => {
+            listen(doc, "pointerdown", (e) => {
               const t = e.target;
               if (!t || !t.closest) return;
               if (t.closest("#live-transcript-pane")) {
@@ -2513,10 +2667,10 @@
                 state.userFeedbackScrollUntil = Math.max(state.userFeedbackScrollUntil, performance.now() + 350);
               }
             };
-            win.addEventListener("pointerup", clearPanePointer, true);
-            win.addEventListener("pointercancel", clearPanePointer, true);
+            listen(win, "pointerup", clearPanePointer, true);
+            listen(win, "pointercancel", clearPanePointer, true);
 
-            doc.addEventListener("keydown", (e) => {
+            listen(doc, "keydown", (e) => {
               const navKeys = ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
               if (!navKeys.includes(e.key)) return;
               const active = doc.activeElement;
@@ -2538,7 +2692,7 @@
             }, true);
 
             // --- Single Scroll Event Owner ---
-            doc.addEventListener("scroll", (e) => {
+            listen(doc, "scroll", (e) => {
               const target = e.target;
               if (!target || !target.id) return;
               const now = performance.now();
@@ -2571,10 +2725,31 @@
               }
             }, true);
 
+            listen(doc, "toggle", (e) => {
+              const details = e.target;
+              const id = details?.dataset?.observation;
+              if (!id || !details.isConnected) return;
+              if (details.open) state.feedbackEvidenceOpen.add(id);
+              else state.feedbackEvidenceOpen.delete(id);
+            }, true);
+
             // --- Click Handlers (Follow, Reset, Health Popover) ---
-            doc.addEventListener("click", (e) => {
+            listen(doc, "click", (e) => {
               const t = e.target;
               if (!t || !t.closest) return;
+
+              const newest = t.closest("#monitor-new-feedback");
+              if (newest) {
+                const feedback = doc.getElementById("live-feedback-pane");
+                if (feedback) {
+                  setFeedbackScrollProgrammatic(feedback, feedback.scrollHeight);
+                  state.feedbackScrollTop = feedback.scrollTop;
+                  feedback.focus({preventScroll: true});
+                }
+                state.feedbackSeen = Number(newest.dataset.count);
+                newest.hidden = true;
+                return;
+              }
 
               const healthClose = t.closest("#live-health-close-btn");
               if (healthClose) {
@@ -2625,7 +2800,7 @@
             });
 
             // Close Health popover on outside click or Escape
-            doc.addEventListener("mousedown", (e) => {
+            listen(doc, "mousedown", (e) => {
               if (!state.healthPopoverOpen) return;
               const pop = doc.getElementById("live-health-popover");
               if (pop && pop.contains(e.target)) return;
@@ -2633,24 +2808,24 @@
               setHealthPopoverOpen(false);
             });
 
-            doc.addEventListener("keydown", (e) => {
+            listen(doc, "keydown", (e) => {
               if (e.key === "Escape" && state.healthPopoverOpen) {
                 setHealthPopoverOpen(false);
               }
             });
 
             // --- Divider Double-Click, Pointer Drag (with capture), and Keyboard ---
-            doc.addEventListener("dblclick", (e) => {
+            listen(doc, "dblclick", (e) => {
               const divider = e.target && e.target.closest ? e.target.closest("#live-split-divider") : null;
-              if (!divider) return;
+              if (!divider || state.shortFallback) return;
               e.preventDefault();
               applySplitRatio(0.60, true);
               reconcileWorkspace(true);
             });
 
-            doc.addEventListener("pointerdown", (e) => {
+            listen(doc, "pointerdown", (e) => {
               const divider = e.target && e.target.closest ? e.target.closest("#live-split-divider") : null;
-              if (!divider) return;
+              if (!divider || state.shortFallback) return;
               if (e.target.closest && e.target.closest("#live-split-reset-btn")) return;
               e.preventDefault();
               state.draggingDivider = true;
@@ -2662,7 +2837,7 @@
               doc.body.style.cursor = "row-resize";
             });
 
-            win.addEventListener("pointermove", (e) => {
+            listen(win, "pointermove", (e) => {
               if (!state.draggingDivider) return;
               const main = doc.querySelector(".st-key-workspace_main");
               if (!main) return;
@@ -2681,14 +2856,14 @@
               doc.body.style.cursor = "";
               reconcileWorkspace(true);
             };
-            win.addEventListener("pointerup", stopDividerDrag);
-            win.addEventListener("pointercancel", stopDividerDrag);
+            listen(win, "pointerup", stopDividerDrag);
+            listen(win, "pointercancel", stopDividerDrag);
 
-            doc.addEventListener("keydown", (e) => {
+            listen(doc, "keydown", (e) => {
               const divider = doc.activeElement && doc.activeElement.id === "live-split-divider"
                 ? doc.activeElement
                 : null;
-              if (!divider) return;
+              if (!divider || state.shortFallback) return;
               let nextRatio = null;
               if (e.key === "ArrowUp") nextRatio = state.preferredSplitRatio - 0.05;
               else if (e.key === "ArrowDown") nextRatio = state.preferredSplitRatio + 0.05;
@@ -2704,7 +2879,7 @@
               }
             });
 
-            win.addEventListener("resize", () => {
+            listen(win, "resize", () => {
               if (state.healthPopoverOpen) {
                 positionHealthPopover();
               }
@@ -2715,8 +2890,7 @@
             let scheduled = false;
             const scheduleReconcile = () => {
               if (scheduled) return;
-              scheduled = true;
-              win.requestAnimationFrame(() => {
+              scheduled = win.requestAnimationFrame(() => {
                 scheduled = false;
                 reconcileWorkspace(false);
               });
@@ -2732,7 +2906,7 @@
               if (wsRoot && wsRoot !== attachedWsRoot) {
                 if (scopedWsObserver) scopedWsObserver.disconnect();
                 attachedWsRoot = wsRoot;
-                scopedWsObserver = new MutationObserver(scheduleReconcile);
+                scopedWsObserver = new win.MutationObserver(scheduleReconcile);
                 scopedWsObserver.observe(wsRoot, { childList: true, subtree: true });
               } else if (!wsRoot && scopedWsObserver) {
                 scopedWsObserver.disconnect();
@@ -2743,7 +2917,7 @@
               if (hdrRoot && hdrRoot !== attachedHeaderRoot) {
                 if (scopedHeaderObserver) scopedHeaderObserver.disconnect();
                 attachedHeaderRoot = hdrRoot;
-                scopedHeaderObserver = new MutationObserver(() => {
+                scopedHeaderObserver = new win.MutationObserver(() => {
                   syncHealthPopoverContent();
                 });
                 scopedHeaderObserver.observe(hdrRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-health-b64"] });
@@ -2751,25 +2925,47 @@
             }
 
             // Watch direct children of doc.body (non-subtree) ONLY for BaseWeb popover portals
-            const portalObserver = new MutationObserver(() => {
+            const portalObserver = new win.MutationObserver(() => {
               attachScopedObservers();
-              win.requestAnimationFrame(positionContextPopovers);
             });
             portalObserver.observe(doc.body, { childList: true, subtree: false });
 
             // Watch only the top-level vertical block (non-subtree) for view switches (Live <-> Full tools)
             const mainVertical = doc.querySelector('[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]');
+            let viewSwitchObserver = null;
             if (mainVertical) {
-              const viewSwitchObserver = new MutationObserver(() => {
+              viewSwitchObserver = new win.MutationObserver(() => {
                 attachScopedObservers();
                 scheduleReconcile();
               });
               viewSwitchObserver.observe(mainVertical, { childList: true, subtree: false });
             }
-            attachScopedObservers();
+            win.__reconcileLiveWorkspace = () => {
+              attachScopedObservers();
+              reconcileWorkspace(false);
+            };
+            controller.cleanup.push(() => {
+              if (scheduled) win.cancelAnimationFrame(scheduled);
+              paneResizeObserver?.disconnect();
+              scopedWsObserver?.disconnect();
+              scopedHeaderObserver?.disconnect();
+              portalObserver.disconnect();
+              viewSwitchObserver?.disconnect();
+              setHealthPopoverOpen(false);
+              healthPopover.remove();
+              state.lastPaneEl = null;
+              state.lastFbEl = null;
+              state.pointerDownOnTranscript = false;
+              state.pointerDownOnFeedback = false;
+              state.draggingDivider = false;
+              doc.documentElement.classList.remove("live-short-fallback");
+              state.shortFallback = false;
+              delete win.__reconcileLiveWorkspace;
+              delete win.__closeHealthPopover;
+            });
           }
 
-          reconcileWorkspace(false);
+          win.__reconcileLiveWorkspace();
         } catch (e) {
           console.warn("Could not install live workspace helpers:", e);
         }

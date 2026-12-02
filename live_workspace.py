@@ -259,6 +259,7 @@ def build_lesson_context_markdown(
     student_context: Optional[Dict[str, Any]],
     turns: Sequence[Dict[str, Any]],
     observations_markdown: str = "",
+    transcript_revision: str = "",
 ) -> str:
     """Build the complete Markdown snapshot for Copy lesson context.
 
@@ -315,7 +316,8 @@ def build_lesson_context_markdown(
 
     transcript_lines = build_raw_transcript_lines(turns)
     if transcript_lines:
-        sections.append("## Transcript (Settled Consensus)\n\n" + "\n\n".join(transcript_lines))
+        provenance = f"Revision: {_sanitize_markdown_text(transcript_revision)}\n\n" if transcript_revision else ""
+        sections.append("## Transcript (Settled Consensus)\n\n" + provenance + "\n\n".join(transcript_lines))
     else:
         sections.append("## Transcript (Settled Consensus)\nNo settled transcript yet.")
 
@@ -341,6 +343,9 @@ def evaluate_live_health(
     audio_seconds: Optional[float] = None,
     audio_mb: Optional[float] = None,
     deferred_job: Optional[Dict[str, Any]] = None,
+    recording_age: Optional[float] = None,
+    transcript_save_error: str = "",
+    finalization: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Evaluate recording and transcription health into one canonical status model.
 
@@ -372,6 +377,8 @@ def evaluate_live_health(
         if not info:
             continue
         err = str(info.get("error") or "").strip()
+        if info.get("writer_drops"):
+            err = err or f"Audio writer dropped {info['writer_drops']} chunk(s)."
         if err:
             save_error_tracks.append(src)
         track_rows.append(
@@ -386,13 +393,17 @@ def evaluate_live_health(
         )
 
     is_active_lesson = lesson_state in ("recording", "paused")
-    active_tracks = [src for src in ("student", "teacher") if src in tracks_map]
-    if is_active_lesson and not active_tracks and provider_rows:
-        active_tracks = sorted({str(r.get("track") or "") for r in provider_rows if r.get("track")})
+    active_tracks = ["student", "teacher"] if is_active_lesson else list(tracks_map)
+    starting = lesson_state == "recording" and recording_age is not None and recording_age < 4
+    missing_audio = [
+        src for src in active_tracks
+        if src not in tracks_map or not tracks_map[src].get("samples")
+        or (lesson_state == "recording" and tracks_map[src].get("arrival_age", 0) > 4)
+    ]
 
     errored_providers: List[Dict[str, Any]] = []
     healthy_by_track: Dict[str, List[str]] = {src: [] for src in active_tracks}
-    configured_by_track: Dict[str, List[str]] = {src: [] for src in active_tracks}
+    connecting_tracks = set()
 
     for row in provider_rows:
         src = str(row.get("track") or "")
@@ -400,8 +411,6 @@ def evaluate_live_health(
         err = str(row.get("error") or "").strip()
         is_active = bool(row.get("active"))
         is_connecting = bool(row.get("connecting"))
-        if src in configured_by_track:
-            configured_by_track[src].append(prov)
         if err:
             row["state"] = "error"
             errored_providers.append(row)
@@ -411,8 +420,7 @@ def evaluate_live_health(
                 healthy_by_track[src].append(prov)
         elif is_connecting:
             row["state"] = "connecting"
-            if src in healthy_by_track:
-                healthy_by_track[src].append(prov)
+            connecting_tracks.add(src)
         else:
             row["state"] = "disconnected" if is_active_lesson else "idle"
             if is_active_lesson:
@@ -420,7 +428,7 @@ def evaluate_live_health(
 
     down_tracks = [
         src for src in active_tracks
-        if configured_by_track.get(src) and not healthy_by_track.get(src)
+        if not healthy_by_track.get(src)
     ]
 
     level = "ok" if is_active_lesson else "idle"
@@ -434,9 +442,27 @@ def evaluate_live_health(
         labels = ", ".join(SOURCE_LABELS.get(s, s.title()) for s in save_error_tracks)
         summary = f"Audio saving failed ({labels})."
         critical_banner = f"Audio save failed ({labels}) — check disk/details"
-    elif is_active_lesson and active_tracks and len(down_tracks) == len(active_tracks) and any(
-        configured_by_track.get(s) for s in active_tracks
-    ):
+    elif transcript_save_error:
+        level, pill_label = "save_error", "Save!"
+        summary = critical_banner = transcript_save_error
+    elif finalization and not finalization.get("complete", True):
+        level, pill_label = "incomplete", "Audio!"
+        summary = finalization.get("finalization_error") or "Recording saved incomplete."
+        critical_banner = "Recording saved incomplete — check audio details"
+    elif lesson_state in ("pausing", "finalizing"):
+        level, pill_label = "starting", "Wait"
+        summary = "Finishing audio writes."
+    elif is_active_lesson and missing_audio and not starting:
+        level, pill_label = "track_missing", "Mic!"
+        labels = ", ".join(SOURCE_LABELS[src] for src in missing_audio)
+        summary = critical_banner = f"{labels} microphone missing or stalled"
+    elif starting and (missing_audio or down_tracks):
+        level, pill_label = "starting", "ASR"
+        summary = "Starting microphone capture or transcription."
+    elif is_active_lesson and down_tracks and connecting_tracks.issuperset(down_tracks):
+        level, pill_label = "starting", "ASR"
+        summary = "Transcription providers are connecting."
+    elif is_active_lesson and active_tracks and len(down_tracks) == len(active_tracks):
         level = "asr_stopped"
         pill_label = "ASR!"
         summary = "Transcription stopped — no active ASR provider on either track."
@@ -794,7 +820,7 @@ def render_live_context_summary_html(
     )
 
     return (
-        '<div id="live-context-summary" class="live-context-summary" role="region" aria-label="Lesson context summary">'
+        '<div id="lesson-context-disclosure" class="live-context-summary" role="region" aria-label="Lesson context summary">'
         '<div class="ctx-meta-row">'
         f'<div class="ctx-field"><span class="ctx-label">Student:</span> '
         f'<span class="ctx-value" data-testid="ctx-student">{html.escape(student)}</span>{lesson_tag}</div>'
@@ -836,6 +862,7 @@ def render_live_transcript_html(
     lesson_key: str,
     copy_markdown: str,
     format_word_fn: Optional[Callable[[Dict[str, Any]], str]] = None,
+    revision: str = "",
 ) -> str:
     """Render the complete selectable deterministic-consensus transcript pane.
 
@@ -849,7 +876,9 @@ def render_live_transcript_html(
     for idx, turn in enumerate(turns):
         source = str(turn.get("source") or "student")
         label = SOURCE_LABELS.get(source, source.title())
-        turn_id, start_s = _stable_turn_id(turn, seen_turn_ids)
+        fallback_id, start_s = _stable_turn_id(turn, seen_turn_ids)
+        turn_id = turn.get("segment_id") or fallback_id
+        end_s = float(turn.get("end") or start_s)
         stamp = format_clock(start_s)
         words = turn.get("words")
         if words and format_word_fn is not None:
@@ -860,6 +889,7 @@ def render_live_transcript_html(
             f'<div class="turn live-turn {html.escape(source)}" '
             f'data-turn-id="{html.escape(turn_id)}" '
             f'data-turn-start="{start_s:.2f}" '
+            f'data-turn-end="{end_s:.2f}" data-turn-source="{html.escape(source)}" '
             f'data-turn-idx="{idx}">'
             f'<span class="ts">[{stamp}]</span>'
             f'<span class="speaker">{html.escape(label)}:</span>'
@@ -895,7 +925,7 @@ def render_live_transcript_html(
         f'<div id="live-transcript-pane" class="live-scroll-pane live-transcript-pane" '
         f'tabindex="0" role="region" aria-label="Live lesson transcript" '
         f'data-lesson-key="{html.escape(lesson_key)}" '
-        f'data-turn-count="{len(turns)}" '
+        f'data-turn-count="{len(turns)}" data-revision="{html.escape(revision)}" '
         f'data-copy-b64="{b64_payload}">'
         f"{inner}"
         f"</div>"
@@ -906,7 +936,7 @@ def render_live_ai_feedback_html(
     items: Optional[Sequence[Dict[str, Any]]] = None,
     status_text: Optional[str] = None,
 ) -> str:
-    """Render the lower independent scroll region for Live feedback (concise placeholder or fixture cards)."""
+    """Render the lower independent scroll region for live feedback."""
     if items:
         card_html: List[str] = []
         for idx, item in enumerate(items):
@@ -916,17 +946,31 @@ def render_live_ai_feedback_html(
             summary = html.escape(str(item.get("observation") or item.get("summary") or ""))
             action = html.escape(str(item.get("action") or ""))
             snippet = html.escape(str(item.get("snippet") or ""))
+            obs_id = html.escape(str(item.get("id") or idx), quote=True)
+            state = html.escape(str(item.get("state") or ""))
+            count = item.get("recurrence", 0)
+            tags = []
+            if count > 1:
+                tags.append(f"{count} occurrences")
+            if state and state != "active":
+                tags.append(state.title())
+            tags_html = f'<span class="ai-card-ts">{" · ".join(tags)}</span>' if tags else ""
+            evidence = "".join(f"<li>{html.escape(str(line))}</li>" for line in item.get("evidence", []))
+            more_html = (
+                f'<details class="ai-card-evidence" data-observation="{obs_id}">'
+                f'<summary>Evidence</summary><ul>{evidence}</ul></details>' if evidence else ""
+            )
             ts_html = f'<span class="ai-card-ts">[{ts}]</span> ' if ts else ""
             snippet_html = f'<div class="ai-card-snippet">"{snippet}"</div>' if snippet else ""
             action_html = f'<div class="ai-card-action">→ {action}</div>' if action else ""
             card_html.append(
                 f'<div class="live-ai-card priority-{priority}" data-obs-idx="{idx}">'
                 f'<div class="ai-card-header">{ts_html}'
-                f'<span class="ai-card-cat">{category}</span>'
+                f'<span class="ai-card-cat">{category}</span>{tags_html}'
                 f"</div>"
                 f"{snippet_html}"
                 f'<div class="ai-card-body">{summary}</div>'
-                f"{action_html}"
+                f"{action_html}{more_html}"
                 f"</div>"
             )
         inner = f'<div class="live-ai-cards">{"".join(card_html)}</div>'

@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+
+import transcript_persistence
 import time
 import uuid
 from datetime import datetime, timezone
@@ -39,30 +41,10 @@ def resolve_lesson_words(lesson_dir: str) -> List[Dict[str, Any]]:
     if not lesson_dir or not os.path.isdir(lesson_dir):
         return []
 
-    # 1. Check words_consensus.json
-    con_path = os.path.join(lesson_dir, "words_consensus.json")
-    if os.path.exists(con_path):
-        try:
-            with open(con_path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            words = payload.get("words", []) if isinstance(payload, dict) else payload
-            if _is_valid_word_list(words):
-                return [w for w in words if isinstance(w, dict)]
-        except Exception:
-            pass
-
-    # 2. Fallback to words.json
-    words_path = os.path.join(lesson_dir, "words.json")
-    if os.path.exists(words_path):
-        try:
-            with open(words_path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            words = payload.get("words", []) if isinstance(payload, dict) else payload
-            if _is_valid_word_list(words):
-                return [w for w in words if isinstance(w, dict)]
-        except Exception:
-            pass
-
+    current = transcript_persistence.load_committed_transcript_snapshot(lesson_dir)
+    for key in ("words_consensus", "words"):
+        if _is_valid_word_list(current[key]):
+            return current[key]
     return []
 
 

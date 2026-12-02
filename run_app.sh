@@ -18,13 +18,14 @@ for key in DEEPGRAM_API_KEY REPLICATE_API_TOKEN DEEPSEEK_API_KEY; do
 done
 
 port=${STREAMLIT_SERVER_PORT:-8510}
-address=${STREAMLIT_SERVER_ADDRESS:-localhost}
+address=${STREAMLIT_SERVER_ADDRESS:-127.0.0.1}
 base_path=${STREAMLIT_SERVER_BASE_URL_PATH:-}
 streamlit=(conda run --no-capture-output -n project1 python -m streamlit run app.py --server.headless=true)
 
 # Read the URL options while passing the original arguments to Streamlit.
 pending=
 cli_port=false
+cli_address=false
 for arg in "$@"; do
   if [[ -n $pending ]]; then
     arg="$pending=$arg"
@@ -35,7 +36,7 @@ for arg in "$@"; do
     --help) exec "${streamlit[@]}" "$@" ;;
     --server.port|--server.address|--server.baseUrlPath) pending=$arg ;;
     --server.port=*) port=${arg#*=}; cli_port=true ;;
-    --server.address=*) address=${arg#*=} ;;
+    --server.address=*) address=${arg#*=}; cli_address=true ;;
     --server.baseUrlPath=*) base_path=${arg#*=} ;;
   esac
 done
@@ -50,6 +51,9 @@ fi
 port=$((10#$port))
 if [[ $cli_port == false ]]; then
   streamlit+=("--server.port=$port")
+fi
+if [[ $cli_address == false ]]; then
+  streamlit+=("--server.address=$address")
 fi
 
 case "$address" in
