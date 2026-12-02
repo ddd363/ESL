@@ -2,15 +2,44 @@
 *.wav
 *.ogg
 *.webm
+*.mp3
+*.mp4
 .conda/
-.env.project1.local
-# Student names — personal data, and this repo has a public remote.
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.bak
+.DS_Store
+**/.DS_Store
+__pycache__/
+*.py[cod]
+*credentials*.json
+*diagnostic*.json
+diagnostics/
+
+# Generated lesson data, audio, transcripts, manifests, monitoring records, and event logs.
+/audio/
+
+# Student names, custom prompts, diagnostic payloads, and generated outputs.
 outputs/students.json
+outputs/live_feedback_prompt.txt
+outputs/*_prompt.txt
+!outputs/openai_system_prompt.txt
+outputs/*.json
+outputs/*.jsonl
+outputs/*.csv
+outputs/transcript.txt
+outputs/*monitoring*
+outputs/*observations*
+outputs/*diagnostic*
+outputs/*lesson*
 
 evaluation/annotations.csv
 evaluation/manifest.csv
 evaluation/predictions/
 evaluation/results/
 
-# Contains the final transcript and student identity for the teaching bridge.
-/audio/*/teaching_session.json
+# Ad-hoc scratch lesson directories
+test_lesson_dir_*/
