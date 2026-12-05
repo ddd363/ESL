@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Speech Recognition</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main data-local-punctuation="false">
+    <header>
+      <h1>Local Speech Recognition</h1>
+      <p>Chrome transcribes two inputs on this Mac. Download the English pack before going offline.</p>
+    </header>
+
+    <section class="settings" aria-label="Recognition setup">
+      <div class="setup-row">
+        <label for="quality">English (US) model</label>
+        <select id="quality"></select>
+        <button id="install" type="button" disabled>Install pack</button>
+        <button id="check-pack" type="button">Check pack</button>
+        <span id="pack" role="status">Checking local recognition…</span>
+      </div>
+      <div class="setup-row">
+        <button id="devices" type="button">Enable / refresh inputs</button>
+        <span id="device-status" role="status">Enable inputs to show their device names.</span>
+      </div>
+      <p id="punctuation-status" class="setup-note">Transcript lines are split locally.</p>
+    </section>
+
+    <div class="controls" aria-label="Session controls">
+      <button id="start" type="button" class="primary" disabled>Start</button>
+      <button id="pause" type="button" disabled>Pause</button>
+      <button id="resume" type="button" disabled>Resume</button>
+      <button id="end" type="button" disabled>End</button>
+      <span class="spacer"></span>
+      <button id="export" type="button" disabled>Export JSON</button>
+    </div>
+    <p id="session" role="status">Select two different inputs to begin.</p>
+
+    <div class="tracks">
+      <section class="track" id="teacher" aria-labelledby="teacher-heading">
+        <h2 id="teacher-heading">Teacher</h2>
+        <label for="teacher-input">Microphone</label>
+        <select id="teacher-input"></select>
+        <div class="track-status">
+          <meter aria-label="Teacher input level" min="0" max="1" value="0"></meter>
+          <span class="status" role="status">Idle</span>
+        </div>
+        <ol class="finals" aria-label="Teacher transcript" tabindex="0"></ol>
+        <p class="interim" aria-label="Teacher interim transcript"></p>
+      </section>
+      <section class="track" id="student" aria-labelledby="student-heading">
+        <h2 id="student-heading">Student</h2>
+        <label for="student-input">BlackHole or another input</label>
+        <select id="student-input"></select>
+        <div class="track-status">
+          <meter aria-label="Student input level" min="0" max="1" value="0"></meter>
+          <span class="status" role="status">Idle</span>
+        </div>
+        <ol class="finals" aria-label="Student transcript" tabindex="0"></ol>
+        <p class="interim" aria-label="Student interim transcript"></p>
+      </section>
+    </div>
+
+    <details>
+      <summary>Session diagnostics <span id="diagnostic-count"></span></summary>
+      <p>Times show when Chrome delivered each result. Multiple lines can share one result. Unconfirmed lines are the last available guesses near an interruption.</p>
+      <ol id="diagnostics"></ol>
+    </details>
+  </main>
+</body>
+</html>
