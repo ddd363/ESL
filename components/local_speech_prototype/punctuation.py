@@ -41,3 +41,10 @@ class PunctuationModel:
         with self._lock:
             formatted = self._engine.add_punctuation_with_case(text)
         return added_marks(text, formatted)
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    print(json.dumps(PunctuationModel(Path(sys.argv[1])).marks(sys.stdin.read())))

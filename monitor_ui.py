@@ -108,15 +108,17 @@ def _cards(observations):
             continue
         evidence = [row for example in examples for row in example["evidence"]]
         primary = next((row for row in evidence if row["new"]), evidence[0])
+        provisional = all(any(row.get("provisional") for row in example["evidence"]) for example in examples)
         yield {
             "id": item["id"], "category": CATEGORIES[item["category"]],
             "priority": item["priority"], "observation": item["observation"], "action": item["action"],
-            "timestamp": live_workspace.format_clock(primary["start"]), "snippet": primary["text"],
+            "timestamp": live_workspace.format_clock(primary["start"]), "snippet": "" if provisional else primary["text"],
+            "provisional": provisional,
             "recurrence": item["recurrence"],
-            "state": item["teacher_action"] if item["valid"] else "retracted",
+            "state": ("provisional" if provisional and item["teacher_action"] == "active" else item["teacher_action"]) if item["valid"] else "retracted",
             "evidence": [
                 f'{live_workspace.format_clock(row["start"])} · {row["speaker"].title()} · {row["text"]}'
-                for row in evidence
+                for row in evidence if not row.get("provisional")
             ],
         }
 
@@ -171,7 +173,8 @@ def _settings_controls(identity, worker, view, configuration_error):
     st.caption(
         "DeepSeek mode sends newly settled dialogue, bounded preceding dialogue, speaker labels, "
         "relative times, uncertainty, lesson focus and objective, recent feedback, and optional context "
-        "selected below. Dialogue, objectives and notes may contain identifying information."
+        "selected below. Chrome local can also send stable interim text for provisional coaching suggestions. "
+        "Dialogue, objectives and notes may contain identifying information."
     )
     st.checkbox("Include live feedback when copying lesson context", key="monitor_copy_widget",
                 value=st.session_state.get("monitor_copy", False))
@@ -187,6 +190,10 @@ def _settings_controls(identity, worker, view, configuration_error):
             f'{attempts} attempts ({usage["attempts"]} sent) · {usage["responses"]} responses · {usage["failures"]} failures · '
             f'{usage["retries"]} retries · {usage["unknown"]} unknown usage · {average:.1f}s average'
         )
+        batch = view.get("last_batch") or {}
+        if "evidence_to_reply_ms" in batch:
+            st.caption(f'Latest Chrome feedback: {batch["evidence_to_reply_ms"] / 1000:.1f}s from observed evidence · '
+                       f'{batch["response_ms"] / 1000:.1f}s request')
         tokens = f'{usage["input"]:,} input ({usage["cached"]:,} cached) · {usage["output"]:,} output'
         if mode == "DeepSeek":
             cost = (
@@ -251,6 +258,7 @@ def _render(identity, api_key):
         "\n".join(
             f'[{card["timestamp"]}] {card["category"]} · {card["observation"]} → {card["action"]}'
             for card in _cards(item for item in observations if _filter_matches(item, "All"))
+            if not card["provisional"]
         ),
     )
     if st.session_state.get("monitor_bound_key") != identity["lesson_key"]:

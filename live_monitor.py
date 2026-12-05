@@ -12,6 +12,7 @@ import httpx
 
 import live_workspace
 import monitor_analysis as analysis
+import chrome_stt
 from live_runtime import PaidDispatchCancelled
 from transcript_persistence import REVISION_FILE, atomic_write_json, load_committed_transcript_snapshot
 
@@ -322,7 +323,8 @@ class CaptureMonitor:
             self.enabled and not self.capture.paid_dispatch_closed
             and self.capture.generation == self.capture_generation
             and key == (self.activation, self.config_revision)
-            and (publication or self.capture.state == "recording")
+            and (publication or (self.capture.state == "recording"
+                 and not getattr(getattr(self.capture, "chrome", None), "fenced", False)))
         )
 
     def toggle(self):
@@ -362,14 +364,15 @@ class CaptureMonitor:
         with self.record_lock:
             observations = copy.deepcopy(self.record["observations"])
             usage = dict(self.record["usage"])
-            validation_error = (self.record.get("last_batch") or {}).get("validation_error", "")
+            last_batch = dict(self.record.get("last_batch") or {})
+            validation_error = last_batch.get("validation_error", "")
         with self.lock:
             enabled = self.enabled and not self.capture.paid_dispatch_closed
             paused = enabled and self.capture.state != "recording"
             return {
                 "enabled": enabled, "paused": paused, "status": self.status if enabled else "Off",
                 "error": self.error if enabled else validation_error, "save_error": self.save_error,
-                "observations": observations, "usage": usage, "preview": self.preview,
+                "observations": observations, "usage": usage, "preview": self.preview, "last_batch": last_batch,
             }
 
     def action(self, item_id, action):
@@ -391,6 +394,27 @@ class CaptureMonitor:
                 self.save_error = error
 
     def _refresh(self):
+        chrome = getattr(self.capture, "chrome", None)
+        if chrome is not None:
+            snapshot = load_committed_transcript_snapshot(self.folder)
+            final = analysis.evidence_from_snapshot(snapshot) if snapshot.get("lesson_id") == self.lesson else []
+            with self.capture.lock:
+                clock = self.capture.get_audio_clock()
+                draft = list(chrome.draft_evidence(snapshot.get("revision", 0))) if self.capture.state == "recording" else []
+                if self.capture.state == "recording":
+                    # Keep matching provisional evidence until its accepted final reaches disk.
+                    committed = {row["segment"] for row in final}
+                    waiting = {row["sentence"]: row["fingerprint"] for segment in chrome.finals.values()
+                               if segment["id"] not in committed for row in chrome_stt.evidence(segment, 0)}
+                    draft.extend(row for row in self.evidence if row.get("provisional")
+                                 and waiting.get(row["sentence"]) == row.get("fingerprint"))
+            self.snapshot = snapshot | {"audio_clock_s": clock, "revision": snapshot.get("revision", 0)}
+            self.evidence = sorted(final + draft, key=lambda row: (row["start"], row["speaker"]))
+            with self.record_lock:
+                changed = analysis.revalidate(self.record["observations"], self.evidence)
+            if changed:
+                self._save()
+            return
         try:
             stat = os.stat(os.path.join(self.folder, REVISION_FILE))
             stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
@@ -479,7 +503,8 @@ class CaptureMonitor:
                     if not checkpointed:
                         checkpointed = True
                         self.record["processed"].extend(
-                            {field: row[field] for field in ("speaker", "sentence", "segment", "start", "end", "revision")}
+                            {field: row[field] for field in ("speaker", "sentence", "segment", "start", "end", "revision",
+                                                              "source_variant", "fingerprint") if field in row}
                             for ref, row in rows.items() if ref.startswith("n")
                         )
                     self.record["last_batch"] = {
@@ -586,6 +611,10 @@ class CaptureMonitor:
             with self.lock:
                 authorized = self._permitted(key, publication=True)
                 batch = self.record["last_batch"]
+                batch["response_ms"] = round((time.monotonic() - started) * 1000)
+                if getattr(self.capture, "chrome", None) is not None:
+                    latest = max(row["end"] for row in rows.values())
+                    batch["evidence_to_reply_ms"] = round(max(0, (self.snapshot["audio_clock_s"] or 0) - latest) * 1000)
                 batch["status"] = "discarded" if not authorized else "invalid" if failed else "processed"
                 if authorized:
                     if error:

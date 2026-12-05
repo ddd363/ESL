@@ -51,6 +51,7 @@ from time import perf_counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import lesson_audio
+import chrome_stt
 import lesson_library
 import lesson_turns
 import teaching_transcript
@@ -213,10 +214,15 @@ class ActiveLessonSession:
         generation: Optional[int] = None,
         owner_id: str = "",
         expected_tracks: Optional[Tuple[str, ...]] = None,
+        transcription_engine: str = chrome_stt.CLOUD,
+        native_punctuation: bool = False,
     ):
         self.lesson_dir = lesson_dir
         self.student = student
         self.capture_mode = capture_mode
+        self.transcription_engine = transcription_engine
+        self.native_punctuation = native_punctuation
+        self.chrome = chrome_stt.Transcript() if transcription_engine == chrome_stt.LOCAL else None
         self.lesson_id = lesson_id or uuid.uuid4().hex
         self.generation = int(generation) if generation is not None else _allocate_generation()
         self.owner_id = owner_id or ""
@@ -291,6 +297,7 @@ class ActiveLessonSession:
                 "finalization_error": self.finalization_error,
                 "started_at": self.started_at,
                 "capture_mode": self.capture_mode,
+                "transcription_engine": self.transcription_engine,
                 "expected_tracks": list(self.expected_tracks),
                 "finalization": self.last_finalization_result,
                 "audio_clock_s": round(self.get_audio_clock(), 2),
@@ -636,7 +643,7 @@ class ProviderManager:
 
     def _check_and_recover_providers(self):
         session = get_active_session()
-        if not session or session.state != "recording":
+        if not session or session.state != "recording" or session.chrome is not None:
             return
 
         with self.lock:
@@ -667,6 +674,9 @@ class ProviderManager:
                         self._recover_streamer("assemblyai", source, track, aai_key)
 
     def _recover_streamer(self, provider: str, source: str, track: TrackState, api_key: str):
+        session = get_active_session()
+        if session and session.chrome is not None:
+            return
         log_event(f"{provider}_stream_watchdog_restart", source=source)
         self.reconnect_counts[provider] = self.reconnect_counts.get(provider, 0) + 1
 
@@ -839,6 +849,9 @@ class ProviderManager:
 
     def start_streams(self, sources: Dict[str, int]):
         with self.lock:
+            session = get_active_session()
+            if session and session.chrome is not None:
+                return
             for source, sample_rate in sources.items():
                 dg_key = os.environ.get("DEEPGRAM_API_KEY")
                 if dg_key and source not in self.deepgram_streamers:
@@ -864,6 +877,9 @@ class ProviderManager:
     def dispatch_audio(self, source: str, chunk_bytes: bytes, sample_rate: int):
         """Dispatch audio chunk asynchronously to all active provider streamers."""
         with self.lock:
+            session = get_active_session()
+            if session and session.chrome is not None:
+                return
             # 1. Deepgram streamer auto-start / dispatch
             dg = self.deepgram_streamers.get(source)
             if dg is None:
@@ -1045,6 +1061,12 @@ def _teaching_record(session, include_words=False):
     record = teaching_transcript.lesson_info(session, root)
     if record is not None:
         record["audio_clock_s"] = session.get_audio_clock()
+        record["transcription_engine"] = session.transcription_engine
+    if record is not None and include_words and session.chrome is not None:
+        with session.lock:
+            record["segments"] = session.chrome.snapshot()
+        record["words"] = []
+        return record
     if record is not None and include_words:
         manager = get_provider_manager()
         with manager.lock:
@@ -1097,7 +1119,32 @@ def abandon_disconnected_capture(timeout=25):
         _LESSON_CONTROL_LOCK.release()
 
 
+def publish_chrome_transcript(session, *, final=False):
+    with session.lock:
+        segments = session.chrome.snapshot()
+        metadata = {
+            "engine": chrome_stt.LOCAL, "quality": "command", "process_locally": True,
+            "native_punctuation": session.native_punctuation, "timing": chrome_stt.TIMING,
+            "diagnostics": {source: dict(row) for source, row in session.chrome.health.items()},
+            "unconfirmed": list(session.chrome.unconfirmed),
+        }
+        clock = session.get_audio_clock()
+        observed_ns = time.time_ns()
+    result = transcript_persistence.publish_transcript_snapshot(
+        session.lesson_dir, lesson_id=session.lesson_id, segments=segments,
+        source_variant=chrome_stt.LOCAL, audio_clock_s=clock, transcription=metadata, final=final,
+        observed_ns=observed_ns,
+        transcript_text="[Approximate result times on the recording clock]\n" +
+        transcript_persistence.format_transcript(chrome_stt.turns(segments)),
+    )
+    return result
+
+
 def _publish_final_transcript(session):
+    if session.chrome is not None:
+        result = publish_chrome_transcript(session, final=True)
+        transcript_persistence.export_canonical_files(session.lesson_dir, result["snapshot"])
+        return
     manager = get_provider_manager()
     with manager.lock:
         dg, gl, aai = (manager.collect_raw_words(provider) for provider in ("deepgram", "gladia", "assemblyai"))
@@ -1177,6 +1224,16 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/local-recognition.js" and chrome_stt.enabled() and self.client_address[0] in {"127.0.0.1", "::1"}:
+            body = (chrome_stt.ROOT / "recognition.js").read_bytes()
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/health", "/healthz"):
             self._send_json(200, {"status": "ok", "time": datetime.now(timezone.utc).isoformat()})
             return
@@ -1214,6 +1271,7 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
                 "student": session.student,
                 "lesson_state": session.state,
                 "capture_mode": session.capture_mode,
+                "transcription_engine": session.transcription_engine,
                 "audio_clock_s": round(session.get_audio_clock(), 2),
                 "reconnect_counts": pm.reconnect_counts,
                 "tracks": {
@@ -1243,6 +1301,7 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         self._send_json(200, {
             "ok": True, "lesson_id": session.lesson_id, "generation": session.generation,
             "lesson_dir": session.lesson_dir, "state": session.state, **fields,
+            "transcription_engine": session.transcription_engine,
         })
 
     def do_POST(self):
@@ -1267,6 +1326,10 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         owner = self.headers.get("X-Capture-Owner") or body.get("owner")
         if not isinstance(owner, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24,100}", owner):
             self._send_json(400, {"ok": False, "error": "Capture owner required"})
+            return
+
+        if self.path == "/lesson/local":
+            self._capture_local(owner, body)
             return
 
         with _LESSON_CONTROL_LOCK:
@@ -1315,9 +1378,16 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         )
 
     def _start_capture(self, owner, body):
+        engine = body.get("transcription_engine", chrome_stt.CLOUD)
+        native = body.get("native_punctuation", False)
+        if (engine not in (chrome_stt.CLOUD, chrome_stt.LOCAL) or type(native) is not bool
+                or (engine == chrome_stt.LOCAL and not chrome_stt.enabled())):
+            self._send_json(400, {"ok": False, "error": "Transcription engine is unavailable"})
+            return
         session = get_active_session()
         if session:
-            if session.owner_id == owner and session.state == "recording":
+            if (session.owner_id == owner and session.state == "recording"
+                    and session.transcription_engine == engine and session.native_punctuation == native):
                 session.last_client_seen = perf_counter()
                 self._ack(session, idempotent=True)
             else:
@@ -1351,10 +1421,12 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
                 except FileExistsError:
                     folder = f"{base}_{suffix}"
                     suffix += 1
-            session = ActiveLessonSession(folder, student=student, capture_mode=mode, owner_id=owner)
+            session = ActiveLessonSession(folder, student=student, capture_mode=mode, owner_id=owner,
+                                          transcription_engine=engine, native_punctuation=native)
             for source, rate in sources.items():
                 session.add_track(source, rate)
-            lesson_library.write_lesson_meta(folder, student=student, recorded=datetime.now().strftime("%Y-%m-%d %H:%M"))
+            lesson_library.write_lesson_meta(folder, student=student, recorded=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                                             transcription_engine=engine, native_punctuation=native)
         except (ValueError, OSError) as exc:
             if session is not None:
                 session.close(client_error="Unable to start capture")
@@ -1364,7 +1436,8 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         manager = get_provider_manager()
         manager.reset()
         set_active_session(session)
-        manager.start_streams(sources)
+        if session.chrome is None:
+            manager.start_streams(sources)
         self._ack(session)
 
     def _capture_chunk(self, session, raw):
@@ -1386,9 +1459,64 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         if not ok:
             self._send_json(503 if status in {"recorder_error", "writer_busy"} else 409, {"ok": False, "error": status})
             return
-        if status == "accepted":
+        if status == "accepted" and session.chrome is None:
             get_provider_manager().dispatch_audio(source, raw, rate)
         self._ack(session, status=status, seq=seq, track=source, samples=len(raw) // 2)
+
+    def _capture_local(self, owner, body):
+        session = get_active_session()
+        if (not self._matches(session, owner, body.get("lesson_id"), body.get("generation"))
+                or session.chrome is None):
+            self._send_json(409, {"ok": False, "error": "Chrome result is outside its capture window"})
+            return
+        marks = (chrome_stt.punctuation_marks(body.get("text"))
+                 if body.get("kind") == "final" and not session.native_punctuation else [])
+        # Keep model inference and transcript fsync off the audio/control lock.
+        with _LESSON_CONTROL_LOCK:
+            if get_active_session() is not session:
+                status, result, changed = 409, {"ok": False, "error": "Stale or unrelated capture"}, False
+            else:
+                status, result, changed = self._accept_chrome_event(session, body, marks)
+        if status != 200:
+            self._send_json(status, result)
+            return
+        if changed or session.transcript_save_error:
+            try:
+                publish_chrome_transcript(session)
+                session.transcript_save_error = ""
+            except (OSError, ValueError) as exc:
+                session.transcript_save_error = "Chrome transcript could not be saved"
+                log_event("chrome_transcript_save_error", error_type=type(exc).__name__)
+                self._send_json(503, {"ok": False, "error": session.transcript_save_error})
+                return
+        self._ack(session)
+
+    def _accept_chrome_event(self, session, body, marks):
+        chrome = session.chrome
+        kind = body.get("kind")
+        if (chrome is None or type(body.get("epoch")) is not int or body["epoch"] != chrome.epoch
+                or (session.state != "recording" and not (kind == "boundary" and session.state == "paused"))):
+            return 409, {"ok": False, "error": "Chrome result is outside its capture window"}, False
+        if kind == "boundary":
+            seq = body.get("control_seq")
+            if type(seq) is not int or not session.control_seq < seq <= MAX_CONTROL_SEQUENCE or body.get("action") not in ("pause", "end"):
+                return 409, {"ok": False, "error": "Stale transcription boundary"}, False
+            with session.lock, session.paid_dispatch_lock:
+                chrome.fenced = True
+                if body["action"] == "end":
+                    session.paid_dispatch_closed = True
+            return 200, {}, False
+        if kind == "interim" and chrome.fenced:
+            return 200, {}, False
+        source = body.get("source")
+        if source not in CAPTURE_TRACKS or source not in session.tracks:
+            return 400, {"ok": False, "error": "Invalid Chrome track"}, False
+        try:
+            with session.lock:
+                changed = chrome.receive({**body, "native": session.native_punctuation}, session.get_audio_clock(source), marks)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}, False
+        return 200, {}, changed
 
     def _stale_control(self, session, seq):
         return seq < session.control_seq or (seq == session.control_seq and self.path != session.control_action)
@@ -1410,6 +1538,11 @@ class AudioIngestionHandler(http.server.BaseHTTPRequestHandler):
         else:
             status, result = self._capture_boundary(session, body)
         if result["ok"]:
+            if session.chrome is not None and self.path in ("/lesson/pause", "/lesson/resume"):
+                with session.lock, session.paid_dispatch_lock:
+                    session.chrome.reset_drafts()
+                    session.chrome.epoch = seq
+                    session.chrome.fenced = self.path == "/lesson/pause"
             result = {**result, "control_seq": seq}
             session.control_ack = result
         self._send_json(status, result)

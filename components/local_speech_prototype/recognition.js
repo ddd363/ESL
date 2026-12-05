@@ -38,9 +38,10 @@ function moreCompleteThan(text, finalText) {
 }
 
 export class LocalTrackRecognition {
-  constructor({ track, quality, status, diagnostic, final, interim, provisional }) {
+  constructor({ track, quality, status, diagnostic, final, interim, provisional, nativePunctuation = false }) {
     this.track = track;
     this.quality = quality;
+    this.nativePunctuation = nativePunctuation;
     this.status = status;
     this.diagnostic = diagnostic;
     this.final = final;
@@ -75,7 +76,10 @@ export class LocalTrackRecognition {
       recognition.lang = LANGUAGE;
       recognition.continuous = true;
       recognition.interimResults = true;
-      if ("unspokenPunctuation" in Recognition.prototype) recognition.unspokenPunctuation = false;
+      if ("unspokenPunctuation" in Recognition.prototype) recognition.unspokenPunctuation = this.nativePunctuation;
+      if (this.nativePunctuation && recognition.unspokenPunctuation !== true) {
+        throw new Error("This Chrome build cannot enable native punctuation.");
+      }
       if (this.quality) recognition.quality = this.quality;
       if (recognition.processLocally !== true ||
           (this.quality && recognition.quality !== this.quality)) {
@@ -170,7 +174,7 @@ export class LocalTrackRecognition {
       }
     }
     run.partials = partials;
-    this.interim(Array.from(partials.values(), ({ text }) => text).join(" "));
+    this.interim(Array.from(partials.values(), ({ text }) => text).join(" "), partials, run.attempt);
   }
 
   keepProvisional(run, partial, reason, alternativeToFinal = false) {

@@ -46,9 +46,14 @@ def stamp(seconds):
     return f"{minutes:02d}:{remainder / 1000:06.3f}"
 
 
-def transcript_blocks(words, width):
+def transcript_blocks(words, width, segments=()):
     """Fixed audio-time buckets keep message IDs stable as ASR revises text."""
     buckets = {}
+    segment_buckets = {}
+    for row in segments or ():
+        start = row.get("start")
+        if isinstance(start, (float, int)) and math.isfinite(start) and start >= 0 and row.get("source") in {"teacher", "student"}:
+            segment_buckets.setdefault(int(start // width), []).append(row)
     for word in words:
         if word.get("source") not in {"teacher", "student"} or word.get("status") == "pending":
             continue
@@ -59,7 +64,7 @@ def transcript_blocks(words, width):
 
     blocks = {}
     # Reserve earlier silent intervals before displaying later speech so late ASR can revise in place.
-    for bucket in range(max(buckets, default=-1) + 1):
+    for bucket in range(max((*buckets, *segment_buckets), default=-1) + 1):
         group = buckets.get(bucket, [])
         lines = [f"[Lesson transcript {stamp(bucket * width)}–{stamp((bucket + 1) * width)}]"]
         for turn in lesson_turns.group_turns(group):
@@ -71,6 +76,8 @@ def transcript_blocks(words, width):
                 for word in turn["words"]
             )
             lines.append(f"[{stamp(turn['start'])}–{stamp(turn['end'])}] {turn['source'].title()}: {text}")
+        for row in segment_buckets.get(bucket, []):
+            lines.append(f"[≈{stamp(row['start'])} · Chrome local] {row['source'].title()}: {row['text']}")
         if len(lines) == 1:
             lines.append("No finalized speech in this interval.")
         blocks[f"transcript:{bucket}"] = "\n\n".join(lines)

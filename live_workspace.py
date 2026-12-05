@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import html
+from itertools import groupby
 import math
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import lesson_library
 import teaching_transcript
+from transcript_presentation import speaker_paragraphs
 
 WORKSPACE_VIEWS: Tuple[str, ...] = ("Live teaching", "Full tools")
 DEFAULT_WORKSPACE_VIEW = "Live teaching"
@@ -260,6 +262,7 @@ def build_lesson_context_markdown(
     turns: Sequence[Dict[str, Any]],
     observations_markdown: str = "",
     transcript_revision: str = "",
+    transcript_label: str = "Settled Consensus",
 ) -> str:
     """Build the complete Markdown snapshot for Copy lesson context.
 
@@ -317,9 +320,9 @@ def build_lesson_context_markdown(
     transcript_lines = build_raw_transcript_lines(turns)
     if transcript_lines:
         provenance = f"Revision: {_sanitize_markdown_text(transcript_revision)}\n\n" if transcript_revision else ""
-        sections.append("## Transcript (Settled Consensus)\n\n" + provenance + "\n\n".join(transcript_lines))
+        sections.append(f"## Transcript ({transcript_label})\n\n" + provenance + "\n\n".join(transcript_lines))
     else:
-        sections.append("## Transcript (Settled Consensus)\nNo settled transcript yet.")
+        sections.append(f"## Transcript ({transcript_label})\nNo settled transcript yet.")
 
     if observations_markdown and observations_markdown.strip():
         sections.append("## Live AI Feedback\n\n" + _sanitize_markdown_text(observations_markdown))
@@ -598,6 +601,15 @@ def render_live_health_details_html(health: Dict[str, Any]) -> str:
             detail_bits = [f"{events} events"]
             if retries > 0:
                 detail_bits.append(f"{retries} retries")
+            diagnostics = pr.get("diagnostics")
+            if diagnostics:
+                detail_bits = [f'{events} finals', f'{retries} restarts',
+                               f'{diagnostics["unconfirmed"]} unconfirmed', f'{diagnostics["errors"]} errors']
+                for field, label in (("first_interim_after_open_ms", "first interim from open"),
+                                     ("last_final_after_interim_ms", "last final from interim"),
+                                     ("last_gap_ms", "last browser restart gap")):
+                    if field in diagnostics:
+                        detail_bits.append(f"{label} {diagnostics[field] / 1000:.2f}s")
             err_html = f'<div class="hp-row-err">{html.escape(err)}</div>' if err else ""
             p_html.append(
                 f'<div class="hp-prov-item">'
@@ -856,6 +868,56 @@ def _stable_turn_id(turn: Dict[str, Any], seen_counts: Dict[str, int]) -> Tuple[
     return turn_id, start_s
 
 
+def _local_transcript_blocks(turns):
+    """Group the display while keeping a DOM anchor for every canonical segment."""
+    blocks = []
+    seen_turn_ids = {}
+    for source, run in groupby(enumerate(turns), key=lambda pair: pair[1]["source"]):
+        label = html.escape(SOURCE_LABELS.get(source, source.title()))
+        run = list(run)
+        anchors = {}
+        for index, turn in run:
+            fallback, start = _stable_turn_id(turn, seen_turn_ids)
+            anchors[index] = (
+                html.escape(turn.get("segment_id") or fallback), start,
+                float(turn.get("end") or start), f"≈{format_clock(start)}",
+            )
+        paragraphs = []
+        for para_index, paragraph in enumerate(speaker_paragraphs(run)):
+            pieces = []
+            for piece_index, (index, offset, text) in enumerate(paragraph):
+                turn_id, start, end, stamp = anchors[index]
+                canonical = (f' data-turn-id="{turn_id}" data-turn-idx="{index}" '
+                             f'title="Approximate result time {stamp}"') if offset == 0 else ""
+                metadata = ""
+                if piece_index == 0 and (para_index == 0 or offset == 0):
+                    metadata = f'<span class="ts" title="Approximate result time">[{stamp}]</span> '
+                if para_index == 0 and piece_index == 0:
+                    metadata += f'<span class="speaker">{label}:</span> '
+                pieces.append(
+                    f'<span class="live-turn local-result {html.escape(source)}"{canonical} '
+                    f'data-reading-anchor="{turn_id}@{offset}" data-turn-start="{start:.2f}" '
+                    f'data-turn-end="{end:.2f}" data-turn-source="{html.escape(source)}">'
+                    f'{metadata}<span class="text">{html.escape(text)}</span></span>'
+                )
+            paragraphs.append(f'<p class="local-paragraph">{" ".join(pieces)}</p>')
+        if paragraphs:
+            blocks.append(f'<div class="local-speaker-run {html.escape(source)}" role="group" '
+                          f'aria-label="{label}">{"".join(paragraphs)}</div>')
+    return blocks
+
+
+def _local_interim_block(source, label, text, *, show_speaker):
+    speaker = f'<span class="speaker">{html.escape(label)}:</span> ' if show_speaker else ""
+    paragraphs = []
+    for index, paragraph in enumerate(speaker_paragraphs([(0, {"raw_text": text})], sentence_start=show_speaker)):
+        prefix = f'<span class="live-interim-badge">Live</span> {speaker}' if index == 0 else ""
+        paragraphs.append(f'<p class="local-paragraph">{prefix}'
+                          f'<span class="text">{html.escape(paragraph[0].text)}</span></p>')
+    return (f'<div class="turn live-turn local-interim {source} interim" data-interim="true" '
+            f'role="group" aria-label="{html.escape(label)} interim">{"".join(paragraphs)}</div>')
+
+
 def render_live_transcript_html(
     turns: Sequence[Dict[str, Any]],
     interim: Optional[Dict[str, str]],
@@ -863,26 +925,31 @@ def render_live_transcript_html(
     copy_markdown: str,
     format_word_fn: Optional[Callable[[Dict[str, Any]], str]] = None,
     revision: str = "",
+    local_transcript: bool = False,
 ) -> str:
-    """Render the complete selectable deterministic-consensus transcript pane.
+    """Render the complete selectable transcript pane.
 
     All turns remain in the page's text tree; the scroll container clips visually.
     Both speakers are always shown regardless of the legacy display filter.
-    Each settled turn carries a stable `data-turn-id` and `data-turn-start` so
-    reading-history scroll anchoring survives late ASR revisions cleanly.
+    Each settled segment keeps its canonical ID and time attributes. Chrome
+    paragraphs also provide anchors within long segments for reading history.
     """
-    blocks: List[str] = []
+    blocks = _local_transcript_blocks(turns) if local_transcript else []
     seen_turn_ids: Dict[str, int] = {}
-    for idx, turn in enumerate(turns):
+    for idx, turn in enumerate(() if local_transcript else turns):
         source = str(turn.get("source") or "student")
         label = SOURCE_LABELS.get(source, source.title())
         fallback_id, start_s = _stable_turn_id(turn, seen_turn_ids)
         turn_id = turn.get("segment_id") or fallback_id
         end_s = float(turn.get("end") or start_s)
         stamp = format_clock(start_s)
+        if turn.get("timing") == "capture_clock_at_result_observation":
+            stamp = f"≈{stamp}"
         words = turn.get("words")
         if words and format_word_fn is not None:
             body = " ".join(format_word_fn(w) for w in words)
+        elif turn.get("display_lines"):
+            body = "<br>".join(html.escape(line) for line in turn["display_lines"])
         else:
             body = html.escape(str(turn.get("text") or ""))
         blocks.append(
@@ -898,11 +965,16 @@ def render_live_transcript_html(
         )
 
     interim_map = interim or {}
+    last_source = turns[-1].get("source") if turns else None
     for source in ("student", "teacher"):
         text = (interim_map.get(source) or "").strip()
         if not text:
             continue
         label = SOURCE_LABELS.get(source, source.title())
+        if local_transcript:
+            blocks.append(_local_interim_block(source, label, text, show_speaker=source != last_source))
+            last_source = source
+            continue
         blocks.append(
             f'<div class="turn live-turn {html.escape(source)} interim" data-interim="true">'
             f'<span class="ts live-interim-badge">[Live]</span>'
@@ -921,8 +993,9 @@ def render_live_transcript_html(
         inner = "".join(blocks)
 
     b64_payload = encode_copy_payload(copy_markdown)
+    local_class = " local-transcript-pane" if local_transcript else ""
     return (
-        f'<div id="live-transcript-pane" class="live-scroll-pane live-transcript-pane" '
+        f'<div id="live-transcript-pane" class="live-scroll-pane live-transcript-pane{local_class}" '
         f'tabindex="0" role="region" aria-label="Live lesson transcript" '
         f'data-lesson-key="{html.escape(lesson_key)}" '
         f'data-turn-count="{len(turns)}" data-revision="{html.escape(revision)}" '
@@ -954,6 +1027,8 @@ def render_live_ai_feedback_html(
                 tags.append(f"{count} occurrences")
             if state and state != "active":
                 tags.append(state.title())
+            if item.get("provisional") and state != "provisional":
+                tags.append("Provisional")
             tags_html = f'<span class="ai-card-ts">{" · ".join(tags)}</span>' if tags else ""
             evidence = "".join(f"<li>{html.escape(str(line))}</li>" for line in item.get("evidence", []))
             more_html = (

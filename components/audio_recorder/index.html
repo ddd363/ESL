@@ -291,6 +291,10 @@
         #deviceWarning { background: #451a03; border-color: #b45309; color: #fde68a; }
         #error { background: #450a0a; border-color: #991b1b; color: #fecaca; }
       }
+      #engineSettings, #chromeSettings { font-size: .8rem; }
+      #engineSettings select { max-width: 10rem; font: inherit; }
+      #chromeSettings { margin: .25rem 0; }
+      #chromeStatus[data-error="true"] { color: #b45309; }
     </style>
   </head>
   <body>
@@ -307,6 +311,17 @@
         <button id="micSettingsToggle" type="button" aria-expanded="false" aria-controls="mic-settings-popover" title="Microphone settings and waveforms">
           <span class="mic-warn-dot" aria-hidden="true"></span>Mics ▾
         </button>
+        <label id="engineSettings" hidden>Transcription
+          <select id="transcriptionEngine">
+            <option value="cloud_consensus">Cloud consensus</option>
+            <option value="chrome_local">Chrome local</option>
+          </select>
+        </label>
+      </div>
+      <div id="chromeSettings" hidden>
+        <button id="prepareChrome" type="button">Prepare local</button>
+        <label id="nativeSetting"><input id="nativePunctuation" type="checkbox"> Chrome native punctuation</label>
+        <span id="chromeStatus" role="status" aria-live="polite"></span>
       </div>
       <div id="deviceWarning"></div>
       <div id="error"></div>
@@ -688,11 +703,75 @@
       let startOwner = null;
       let heartbeatTimer = null;
       let transitionError = "";
+      let chromeEnabled = false;
+      let localCapture = null;
+      let punctuationReady = false;
+      const engine = document.getElementById("transcriptionEngine");
+      const prepareChrome = document.getElementById("prepareChrome");
+      const nativePunctuation = document.getElementById("nativePunctuation");
+      const chromeStatus = document.getElementById("chromeStatus");
+      const recognitionStates = new Map();
       const recovery = document.getElementById("recordingRecovery");
       const backupUrls = [];
       const DRAIN_TIMEOUT_MS = 5500;
       const BACKUP_UPLOAD_LIMIT = 10 * 1024 * 1024;
       const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+      function localStatus(source, message, error = false) {
+        recognitionStates.set(source, {message, error});
+        chromeStatus.textContent = [...recognitionStates].map(([name, value]) =>
+          name ? `${sources[name].label}: ${value.message}` : value.message).join(" · ");
+        chromeStatus.dataset.error = [...recognitionStates.values()].some(value => value.error);
+        requestAnimationFrame(updateFrameHeight);
+      }
+
+      async function openLocal(sourcesToUse, epoch) {
+        const expected = capture;
+        if (expected?.transcription_engine !== "chrome_local") return;
+        recognitionStates.clear();
+        localStatus("", "Starting Chrome local…");
+        try {
+          const bridge = await import("./local_stt_bridge.js");
+          const Recognition = await bridge.prepareLocal(INGESTION_SERVER_URL);
+          if (capture !== expected || lessonState !== "recording" || controlSequence !== epoch) return;
+          localCapture ??= bridge.createLocalCapture(captureRequest, expected, expected.native_punctuation, localStatus);
+          recognitionStates.clear();
+          localCapture.start(Recognition, sourcesToUse, epoch);
+        } catch (err) {
+          if (capture !== expected || controlSequence !== epoch) return;
+          localStatus("", `Local transcription unavailable. Audio recording continues. ${err.message}`, true);
+          for (const [source] of sourcesToUse) {
+            const body = {...expected, epoch, source, kind: "diagnostic", event: "track-error", attempt: 1};
+            captureRequest("/lesson/local", body, 800).catch(() => {});
+          }
+        }
+      }
+
+      function drainLocal(action, sequence, epoch) {
+        if (capture?.transcription_engine !== "chrome_local") return Promise.resolve();
+        if (localCapture?.running) return localCapture.stop(action, sequence);
+        return captureRequest("/lesson/local", {...capture, epoch, kind: "boundary", action,
+          control_seq: sequence}, 750).catch(() => {});
+      }
+
+      engine.addEventListener("change", () => {
+        recognitionStates.clear();
+        localStatus("", punctuationReady ? "Local punctuation available" : "Raw text available. Optional punctuation model is not installed.");
+        setUiState();
+      });
+      prepareChrome.addEventListener("click", async () => {
+        prepareChrome.disabled = true;
+        try {
+          const bridge = await import("./local_stt_bridge.js");
+          try { await bridge.prepareLocal(INGESTION_SERVER_URL); }
+          catch { await bridge.prepareLocal(INGESTION_SERVER_URL, true); }
+          localStatus("", "Local English Command pack ready");
+        } catch (err) {
+          localStatus("", err.message, true);
+        } finally {
+          setUiState();
+        }
+      });
 
       function authorization() {
         return {Authorization: `Bearer ${captureToken}`};
@@ -743,6 +822,9 @@
           if (args && typeof args.ingestion_url === "string" && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(args.ingestion_url)) {
             INGESTION_SERVER_URL = args.ingestion_url;
           }
+          chromeEnabled = args?.chrome_stt_enabled === true;
+          punctuationReady = args?.chrome_punctuation_ready === true;
+          setUiState();
         }
       });
 
@@ -754,6 +836,14 @@
           }
         }
         const isIdle = lessonState === "idle";
+        document.getElementById("engineSettings").hidden = !chromeEnabled && engine.value !== "chrome_local";
+        engine.options[1].disabled = !chromeEnabled;
+        engine.disabled = !isIdle || pythonDisableStart;
+        document.getElementById("chromeSettings").hidden = engine.value !== "chrome_local";
+        prepareChrome.hidden = !isIdle;
+        prepareChrome.disabled = !isIdle || !chromeEnabled;
+        document.getElementById("nativeSetting").hidden = !isIdle;
+        nativePunctuation.disabled = !isIdle;
         const isActive = lessonState === "recording" || lessonState === "paused";
         recorderEl.classList.toggle("recording", lessonState === "recording");
         recorderEl.classList.toggle("paused", lessonState === "paused");
@@ -1500,12 +1590,18 @@
 
       async function startLesson() {
         if (lessonState !== "idle" || pythonDisableStart || !captureToken) return;
+        if (engine.value === "chrome_local" && !chromeEnabled) {
+          localStatus("", "Chrome local is disabled. Select an available engine before starting.", true);
+          return;
+        }
         lessonState = "starting";
         setUiState();
         setStatus("Starting…");
         startOwner ||= crypto.randomUUID();
         transitionError = "";
         errorEl.textContent = "";
+        const transcriptionEngine = engine.value;
+        const native = transcriptionEngine === "chrome_local" && nativePunctuation.checked;
 
         const allSources = Object.entries(sources);
         try {
@@ -1517,7 +1613,8 @@
           const modeUsed = activeSources.some(([, source]) => source.captureMode === "audio_worklet")
             ? "audio_worklet" : "script_processor";
           const student = pythonStudentName;
-          const startData = {owner: startOwner, student, sources: sourcesConfig, capture_mode: modeUsed};
+          const startData = {owner: startOwner, student, sources: sourcesConfig, capture_mode: modeUsed,
+            transcription_engine: transcriptionEngine, native_punctuation: native};
           let ack;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
@@ -1527,10 +1624,13 @@
               if (attempt || err.status === 409) throw err;
             }
           }
-          if (!ack?.lesson_id || !Number.isInteger(ack.generation) || ack.state !== "recording") {
+          if (!ack?.lesson_id || !Number.isInteger(ack.generation) || ack.state !== "recording"
+            || (ack.transcription_engine ?? "cloud_consensus") !== transcriptionEngine) {
             throw new Error("Could not verify the new recording.");
           }
-          capture = {owner: startOwner, lesson_id: ack.lesson_id, generation: ack.generation};
+          capture = {owner: startOwner, lesson_id: ack.lesson_id, generation: ack.generation,
+            transcription_engine: transcriptionEngine, native_punctuation: native};
+          localCapture = null;
           controlSequence = 0;
           endControlSequence = null;
           clearInterval(heartbeatTimer);
@@ -1571,6 +1671,7 @@
           emitEvent("lesson_started", {
             ...capture, lesson_dir: ack.lesson_dir, student, sources: sourcesConfig, capture_mode: modeUsed,
           });
+          void openLocal(activeSources, 0);
         } catch (err) {
           allSources.forEach(([, source]) => cleanupSource(source));
           if (err.status === 409) startOwner = null;
@@ -1613,12 +1714,16 @@
         stopSampling("pausing");
         setStatus("Pausing…");
         const activeSources = Object.entries(sources).filter(([, source]) => source.ready);
+        const epoch = controlSequence;
+        const sequence = ++controlSequence;
+        const localDrain = drainLocal("pause", sequence, epoch);
         for (const [, source] of activeSources) {
           if (source.mediaRecorder?.state === "recording") source.mediaRecorder.pause();
         }
         try {
           const boundary = await drainBoundary(activeSources);
-          const ack = await control("pause", ++controlSequence, boundary);
+          await localDrain;
+          const ack = await control("pause", sequence, boundary);
           transitionError = ack.complete ? "" : "Paused with unconfirmed audio.";
           emitEvent("lesson_paused", {...capture, active_seconds: Math.floor(activeMs / 1000)});
         } catch (err) {
@@ -1654,6 +1759,7 @@
         updateTimerStatus();
         for (const name of Object.keys(sources)) drainOutbox(name);
         emitEvent("lesson_resumed", {...capture, active_seconds: Math.floor(activeMs / 1000)});
+        void openLocal(Object.entries(sources).filter(([, source]) => source.ready), controlSequence);
       }
 
       async function saveBrowserBackups(activeSources, complete) {
@@ -1687,13 +1793,16 @@
 
       async function endLesson() {
         if (!["recording", "paused", "finalization_failed"].includes(lessonState)) return;
+        const epoch = controlSequence;
         endControlSequence ??= ++controlSequence;
         stopSampling("finalizing");
+        const localDrain = drainLocal("end", endControlSequence, epoch);
         stopTimer();
         setStatus("Saving…");
         const activeSources = Object.entries(sources).filter(([, source]) => source.ready);
         const backupStopped = Promise.all(activeSources.map(([, source]) => stopMediaRecorder(source)));
         const endBoundary = await drainBoundary(activeSources);
+        await localDrain;
         let result;
         try {
           result = await control("end", endControlSequence, endBoundary);
@@ -1726,6 +1835,8 @@
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
         capture = null;
+        localCapture?.cancel();
+        localCapture = null;
         startOwner = null;
         lessonState = "idle";
         setUiState();
@@ -1737,6 +1848,7 @@
       // old capture explicitly as incomplete, without granting a different tab ownership.
       window.addEventListener("pagehide", () => {
         if (!capture) return;
+        localCapture?.cancel();
         const expected_seqs = Object.fromEntries(Object.entries(sources).filter(([, source]) => source.ready)
           .map(([name, source]) => [name, source.liveChunkSeq + Number(source.liveChunkSamples > 0)]));
         fetch(`${INGESTION_SERVER_URL}/lesson/end`, {
@@ -2394,12 +2506,12 @@
           function captureTranscriptAnchor(pane) {
             if (!pane) return;
             const paneRect = pane.getBoundingClientRect();
-            const turns = pane.querySelectorAll(".live-turn[data-turn-id]");
+            const turns = pane.querySelectorAll(".live-turn[data-turn-id], [data-reading-anchor]");
             for (let i = 0; i < turns.length; i += 1) {
               const el = turns[i];
               const r = el.getBoundingClientRect();
               if (r.bottom >= paneRect.top + 2) {
-                state.anchorTurnId = el.getAttribute("data-turn-id");
+                state.anchorTurnId = el.dataset.readingAnchor || el.dataset.turnId;
                 const rawStart = parseFloat(el.getAttribute("data-turn-start") || "");
                 state.anchorTurnStart = Number.isFinite(rawStart) ? rawStart : null;
                 state.anchorTurnEnd = Number(el.getAttribute("data-turn-end"));
@@ -2416,8 +2528,15 @@
           function findAnchorTurnElement(pane) {
             if (!pane) return null;
             if (state.anchorTurnId) {
-              const exact = pane.querySelector(`.live-turn[data-turn-id="${state.anchorTurnId.replace(/"/g, '\\"')}"]`);
+              const key = win.CSS.escape(state.anchorTurnId);
+              const exact = pane.querySelector(`[data-reading-anchor="${key}"], .live-turn[data-turn-id="${key}"]`);
               if (exact) return exact;
+              const fragmentOffset = state.anchorTurnId.lastIndexOf("@");
+              if (fragmentOffset !== -1) {
+                const segment = win.CSS.escape(state.anchorTurnId.slice(0, fragmentOffset));
+                const canonical = pane.querySelector(`.live-turn[data-turn-id="${segment}"]`);
+                if (canonical) return canonical;
+              }
             }
             if (state.anchorTurnStart !== null && state.anchorTurnSource) {
               let best = null;

@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from live_sentences import ends_sentence, low_confidence_words, split_sentences
+import chrome_stt
 
 CATEGORIES = {
     "student_language": "Student language",
@@ -57,10 +58,19 @@ PROPOSED_WORDING = re.compile(
     r"(?:^|[.!?]\s+)(?:(?:say|try|ask|use|suggest|model|offer|prompt with|recast as|ask the student to say)\s*:?\s*"
     r"|(?:replace|change)\b[^\n]+\b(?:with|to)\s*:?\s*)$", re.IGNORECASE,
 )
+DRAFT_ACTIONS = {
+    "ask_for_example": "Ask for an example to develop the current answer.",
+    "invite_more_detail": "Invite the student to add one specific detail.",
+    "check_understanding": "Check the student's understanding before moving on.",
+    "allow_thinking_time": "Give the student a moment to continue their answer.",
+}
 
 
 def evidence_from_snapshot(snapshot):
     """Read finalized words per speaker. Canonical segments provide stable provenance."""
+    if snapshot.get("source_variant") == chrome_stt.LOCAL:
+        return [row for segment in snapshot.get("segments", [])
+                for row in chrome_stt.evidence(segment, snapshot["revision"])]
     words = snapshot.get("words_consensus") or snapshot.get("words") or []
     segments = defaultdict(list)
     for segment in snapshot.get("segments", []):
@@ -101,6 +111,8 @@ def same_utterance(first, second):
         return False
     if first["sentence"] == second["sentence"]:
         return True
+    if chrome_stt.LOCAL in (first.get("source_variant"), second.get("source_variant")):
+        return False
     overlap = min(first["end"], second["end"]) - max(first["start"], second["start"])
     duration = min(first["end"] - first["start"], second["end"] - second["start"])
     return overlap > max(0, duration * .6)
@@ -112,7 +124,9 @@ def candidate_batch(evidence, processed, start, clock, context_s, reactivated=Fa
     ]
     pending = [
         row for row in recent if row["start"] >= start[row["speaker"]]
-        and not any(same_utterance(row, sent) for sent in processed)
+        and not any(same_utterance(row, sent) and (
+            not row.get("fingerprint") or row.get("fingerprint") == sent.get("fingerprint")
+        ) for sent in processed)
     ]
     new = pending[:BATCH_SIZE]
     if not new:
@@ -129,7 +143,7 @@ def candidate_batch(evidence, processed, start, clock, context_s, reactivated=Fa
 
 def make_messages(settings, context, rows, observations):
     def dialogue(row_id, row):
-        return {
+        entry = {
             "id": row_id,
             "speaker": row["speaker"].title(),
             "start_seconds": round(row["start"], 2),
@@ -138,6 +152,10 @@ def make_messages(settings, context, rows, observations):
             "uncertain_words": row["uncertain"][:25],
             "can_cite": _can_cite(row),
         }
+        if row.get("source_variant") == chrome_stt.LOCAL:
+            entry.update(provenance="Chrome local", timing="approximate result observation",
+                         confidence="unknown", provisional=row.get("provisional", False))
+        return entry
 
     recent = [
         {key: item[key] for key in ("category", "issue_family", "observation")}
@@ -155,8 +173,15 @@ def make_messages(settings, context, rows, observations):
     }
     if context.get("history"):
         payload["optional_student_context"] = context["history"]
+    contract = RESPONSE_CONTRACT
+    if any(row.get("source_variant") == chrome_stt.LOCAL for row in rows.values()):
+        contract += ("\nChrome result times are approximate and confidence is unknown. For provisional rows, "
+                     "only propose a general, normal-priority next step using a draft_action from: "
+                     + ", ".join(DRAFT_ACTIONS) + ". Use student_performance or teacher_feedback. "
+                     "Do not quote, grade language, attribute an error, or combine provisional and final citations. "
+                     "Use final evidence for any specific observation. If no suitable action exists, return an empty list.")
     return [
-        {"role": "system", "content": settings.prompt + "\n\n" + RESPONSE_CONTRACT},
+        {"role": "system", "content": settings.prompt + "\n\n" + contract},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
 
@@ -212,6 +237,15 @@ def _validate_finding(record, rows, categories):
         rows[ref]["speaker"] == "student" and ref.startswith("n") for ref in refs
     ):
         raise ValueError("Student feedback needs new student evidence")
+    if any(row.get("provisional") for row in evidence):
+        action = record.get("draft_action")
+        if (not all(row.get("provisional") for row in evidence) or category == "student_language"
+                or priority != "normal" or not isinstance(action, str) or action not in DRAFT_ACTIONS
+                or QUOTATION.search(record["observation"]) or QUOTATION.search(record["action"])):
+            raise ValueError("Interim evidence supports general coaching suggestions only")
+        record = dict(record, observation="Suggested next step from provisional Chrome speech",
+                      action=DRAFT_ACTIONS[action])
+        family = action.replace("_", "-")
     _check_quotes(record["observation"], evidence)
     _check_quotes(record["action"], evidence, action=True)
     return {
@@ -245,7 +279,8 @@ def parse_response(content, rows, categories):
 def current_evidence(old, by_speaker_text):
     options = by_speaker_text.get((old["speaker"], old["text"]), ())
     for row in options:
-        if not row["uncertain"] and same_utterance(old, row):
+        if (not row["uncertain"] and same_utterance(old, row)
+                and (old.get("provisional") or not row.get("provisional"))):
             return {key: value for key, value in row.items() if key != "settled"} | {"new": old["new"]}
     return None
 

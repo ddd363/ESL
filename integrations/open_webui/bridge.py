@@ -148,7 +148,7 @@ async def stage_recording(link, status=None, *, force=False):
                 raise HTTPException(409, "The recording changed before the transcript could be flushed.")
     if snapshot["student"] != record["student"]:
         raise HTTPException(409, "The student changed during this recording.")
-    blocks = await asyncio.to_thread(transcript_blocks, snapshot["words"], link["width"])
+    blocks = await asyncio.to_thread(transcript_blocks, snapshot.get("words", []), link["width"], snapshot.get("segments", []))
     enqueue_transcript(link["chat_id"], blocks)
     with closing(sqlite3.connect(outbox)) as db, db:
         bucket = int(snapshot["audio_clock_s"] // link["width"])

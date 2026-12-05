@@ -67,6 +67,7 @@ import lesson_audio
 import lesson_library
 import lesson_turns
 import live_runtime
+import chrome_stt
 import live_workspace
 if _HAS_STREAMLIT:
     import monitor_ui
@@ -835,6 +836,28 @@ def collect_raw_transcript_snapshot():
     observed_ns = time.time_ns()
     lesson_dir = st.session_state.get("lesson_dir")
     session = live_runtime.get_active_session()
+    local_capture = session and session.lesson_dir == lesson_dir and session.chrome is not None
+    is_local_folder = False
+    if local_capture:
+        with session.lock:
+            segments = session.chrome.snapshot()
+            audio_clock = session.get_audio_clock()
+            interim = session.chrome.interim() if session.state == "recording" else {}
+        saved = {}
+    else:
+        is_local_folder = lesson_dir and lesson_library.read_lesson_meta(lesson_dir).get("transcription_engine") == chrome_stt.LOCAL
+        saved = transcript_persistence.read_committed_revision(lesson_dir) if is_local_folder else {}
+        segments = saved.get("segments", [])
+        audio_clock = saved.get("audio_clock_s") or 0
+        interim = {}
+    if local_capture or is_local_folder:
+        turns = chrome_stt.turns(segments)
+        return {
+            "raw_dg": [], "raw_gl": [], "raw_aai": [], "audio_clock": audio_clock,
+            "consensus_words": [], "turns": turns, "interim": interim, "segments": segments,
+            "revision": hashlib.sha256(json.dumps(segments, ensure_ascii=False).encode()).hexdigest(),
+            "observed_ns": observed_ns, "source_variant": chrome_stt.LOCAL,
+        }
     manager = live_runtime.get_provider_manager()
     with manager.lock:
         raw_dg = collect_raw_deepgram_words()
@@ -1016,11 +1039,12 @@ def autosave_lesson(force=False, snapshot=None):
     if session and session.lesson_dir != lesson_dir:
         return
     snapshot = snapshot or collect_raw_transcript_snapshot()
-    if not snapshot["consensus_words"] and not snapshot["raw_dg"]:
+    local = snapshot.get("source_variant") == chrome_stt.LOCAL
+    if not local and not snapshot["consensus_words"] and not snapshot["raw_dg"]:
         return
 
     try:
-        result = transcript_persistence.publish_transcript_snapshot(
+        result = {"snapshot": transcript_persistence.read_committed_revision(lesson_dir), "skipped": False} if local else transcript_persistence.publish_transcript_snapshot(
             lesson_dir, raw_dg=snapshot["raw_dg"], consensus_words=snapshot["consensus_words"],
             raw_gl=snapshot["raw_gl"], raw_aai=snapshot["raw_aai"],
             transcript_text=transcript_persistence.format_transcript(snapshot["turns"]),
@@ -1028,7 +1052,7 @@ def autosave_lesson(force=False, snapshot=None):
             segments=snapshot.get("segments", []), audio_clock_s=snapshot.get("audio_clock"),
             observed_ns=snapshot.get("observed_ns"),
         )
-        if result["skipped"]:
+        if result["skipped"] or not result["snapshot"]:
             return
         st.session_state.autosave_last_at = now
         st.session_state.autosave_last_clock = datetime.now().strftime("%H:%M:%S")
@@ -3758,6 +3782,32 @@ def render_styles(is_live_view=False, hide_load_dock=False):
         .live-turn.interim .text { color: #475467; font-style: italic; }
         .live-interim-badge { font-weight: 700; color: #344054 !important; }
 
+        /* Chrome results flow together while their original anchors remain in the text. */
+        .local-transcript-pane .local-speaker-run, .local-transcript-pane .local-interim {
+            max-inline-size: 88ch;
+            font-size: 13.5px;
+            line-height: 1.55;
+        }
+        .local-transcript-pane .local-speaker-run + .local-speaker-run { margin-top: .7rem; }
+        .local-transcript-pane .local-paragraph { margin: 0; font-size: inherit; line-height: inherit; }
+        .local-transcript-pane .local-paragraph + .local-paragraph { margin-top: .45rem; }
+        .local-transcript-pane .local-result {
+            border: 0; padding: 0; margin: 0 !important;
+            font-size: inherit; line-height: inherit !important;
+        }
+        .local-transcript-pane .local-result .ts { color: #596579 !important; }
+        .local-transcript-pane .local-result .text { color: #1f2937; }
+        .local-transcript-pane .student .speaker { color: #0f5743; }
+        .local-transcript-pane .teacher .speaker { color: #175cd3; }
+        .local-transcript-pane .local-interim {
+            margin-top: .7rem !important;
+            border-left: 2px solid #98a2b3;
+            background: #f2f4f7;
+            padding: .25rem .5rem;
+        }
+        .local-transcript-pane .local-interim .text { color: #344054; font-style: normal; }
+        .local-transcript-pane .live-interim-badge { font-size: .78em; margin-right: .25rem; }
+
         /* Adjustable horizontal divider with truthful ratio readout + separate Reset */
         .live-split-divider {
             height: 14px;
@@ -4095,7 +4145,7 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             .turn .ts .deepseek-unprocessed { color: #fbbf24; }
             .turn.student .speaker { color: #4ade80; }
             .turn.teacher .speaker { color: #60a5fa; }
-            .turn.teacher .text { color: #f1f5f9; }
+            .turn.student .text, .turn.teacher .text { color: #f1f5f9; }
             .turn.interim .text { color: #94a3b8; }
             .sent.pending .sent-text { text-decoration-color: #475569; }
             .sent.active-pinned .sent-text { outline-color: #3b82f6; background: rgba(59, 130, 246, 0.15) !important; }
@@ -4128,6 +4178,12 @@ def render_styles(is_live_view=False, hide_load_dock=False):
             .live-empty-state, .live-ai-placeholder { color: #94a3b8; }
             .live-turn.interim { background: #1e293b; border-left-color: #64748b; }
             .live-interim-badge { color: #cbd5e1 !important; }
+            .local-transcript-pane .local-result .ts { color: #9aa9bd !important; }
+            .local-transcript-pane .local-result .text { color: #f1f5f9; }
+            .local-transcript-pane .student .speaker { color: #4ade80; }
+            .local-transcript-pane .teacher .speaker { color: #60a5fa; }
+            .local-transcript-pane .local-interim { background: #1e293b; border-left-color: #64748b; }
+            .local-transcript-pane .local-interim .text { color: #e2e8f0; }
             .live-ai-status-banner { background: #1e293b; border-color: #334155; color: #cbd5e1; }
             .live-ai-badge { background: #1e3a8a; color: #93c5fd; }
             .live-ai-card { background: #1e293b; border-color: #334155; }
@@ -4481,6 +4537,7 @@ def _render_live_transcript_pane():
         turns=turns,
         observations_markdown=observations,
         transcript_revision=snapshot.get("revision", ""),
+        transcript_label="Chrome local, approximate result times" if snapshot.get("source_variant") == chrome_stt.LOCAL else "Settled Consensus",
     )
     pane_html = live_workspace.render_live_transcript_html(
         turns=turns,
@@ -4489,6 +4546,7 @@ def _render_live_transcript_pane():
         copy_markdown=copy_markdown,
         format_word_fn=_format_word_html,
         revision=snapshot.get("revision", ""),
+        local_transcript=snapshot.get("source_variant") == chrome_stt.LOCAL,
     )
     st.markdown(pane_html, unsafe_allow_html=True)
 
@@ -4573,6 +4631,21 @@ def _render_transcript_pane():
     shown = visible_sources()
     # Shallow copy turns so legacy DeepSeek utterance overrides never mutate the shared raw snapshot.
     visible_turns = [dict(t) for t in turns if t["source"] in shown]
+    if snapshot.get("source_variant") == chrome_stt.LOCAL:
+        st.caption("Chrome local · approximate result times")
+        copy_text = transcript_persistence.format_transcript(visible_turns)
+        if copy_text.strip():
+            b64 = base64.b64encode(copy_text.encode()).decode("ascii")
+            st.markdown('<div class="transcript-header-bar"><button type="button" id="copy-transcript-btn" '
+                        f'class="copy-transcript-btn" data-b64="{b64}">Copy transcript</button></div>',
+                        unsafe_allow_html=True)
+        st.markdown(live_workspace.render_live_transcript_html(
+            visible_turns, {key: value for key, value in interim.items() if key in shown},
+            get_current_lesson_identity()["lesson_key"], copy_text,
+            revision=snapshot.get("revision", ""),
+            local_transcript=True,
+        ), unsafe_allow_html=True)
+        return
 
     # DeepSeek utterance consensus: when toggled on, reconcile turns using DeepSeek
     if deepseek_consensus_is_on():
@@ -4723,7 +4796,7 @@ def _poll_background_jobs_tick():
         st.session_state.recording_busy = recording_busy
         changed = True
 
-    if st.session_state.get("workspace_view") == "Full tools":
+    if st.session_state.get("workspace_view") == "Full tools" and (not capture or capture.chrome is None):
         live_scope = _paid_authorization("live_feedback")
         utterance_scope = _paid_authorization("utterances")
         if _paid_request_allowed(live_scope) or _paid_request_allowed(utterance_scope):
@@ -4770,6 +4843,16 @@ def _collect_live_health_snapshot():
                     "arrival_age": now - track.last_chunk_at,
                 }
             audio_mb = sum(t["bytes"] for t in tracks_info.values()) / (1024 ** 2)
+            if session.chrome is not None:
+                for src, data in session.chrome.health.items():
+                    providers_info.append({
+                        "provider": "Chrome local", "track": src,
+                        "active": data["state"] == "Listening locally",
+                        "connecting": data["state"] in ("Starting locally", "Restarting locally"),
+                        "error": data.get("error") if data["state"] == "Transcription unavailable" else None,
+                        "retries": data["restarts"], "bytes_sent": 0, "events": data["finals"],
+                        "diagnostics": dict(data),
+                    })
             for key, name, streamers in (
                 ("deepgram", "Deepgram", manager.deepgram_streamers),
                 ("gladia", "Gladia", manager.gladia_streamers),
@@ -4790,7 +4873,8 @@ def _collect_live_health_snapshot():
         if closed.transcript_save_error:
             save_error = "Final transcript or export could not be saved."
 
-    missing_keys = [
+    mode_capture = session or closed
+    missing_keys = [] if (mode_capture and mode_capture.chrome is not None) else [
         name for name in ("DEEPGRAM_API_KEY", "REPLICATE_API_TOKEN") if not os.environ.get(name)
     ]
     if not deepseek_api_key():
@@ -4948,9 +5032,7 @@ def load_lesson_into_session(lesson_dir):
     st.session_state.cached_lessons_list = None
     st.session_state.source_offsets = {}
     st.session_state.lesson_started_at = None
-    st.session_state.lesson_active_seconds = (
-        int(max((w.get("end") or 0.0) for w in words)) if words else 0
-    )
+    st.session_state.lesson_active_seconds = int(saved.get("audio_clock_s") or max((w.get("end") or 0.0 for w in words), default=0))
     st.session_state.autosave_last_at = None
     st.session_state.autosave_last_clock = None
 
@@ -5199,6 +5281,9 @@ def render_deepgram_batch(lesson_dir, tracks):
     both speakers, word-level confidence, and the files the rest of the page
     reads.
     """
+    if lesson_dir and _chrome_lesson(lesson_dir):
+        st.caption("Chrome local lesson · saved audio and transcript stay available for local review.")
+        return
     st.markdown("#### Audio Transcription (Pre-recorded)")
     st.caption(
         "Transcribe the saved audio tracks for this lesson using the full multi-provider "
@@ -5380,6 +5465,8 @@ def render_after_lesson():
     lesson_dir = lesson_dir_for_audio(selected)
     tracks = lesson_library.lesson_tracks(lesson_dir) if lesson_dir else {}
     render_deepgram_batch(lesson_dir, tracks)
+    if lesson_dir and _chrome_lesson(lesson_dir):
+        return
 
     st.markdown("#### Student only — Whisper large-v3 (Replicate)")
     saved_transcript = replicate_transcript_path(selected)
@@ -5540,6 +5627,11 @@ def _run_background_job(worker, args, kwargs, inputs, cancelled):
     return worker(*args, **kwargs)
 
 
+def _chrome_lesson(lesson_dir):
+    return (lesson_library.read_lesson_meta(lesson_dir).get("transcription_engine") == chrome_stt.LOCAL
+            or transcript_persistence.read_committed_revision(lesson_dir).get("source_variant") == chrome_stt.LOCAL)
+
+
 def submit_background_job(kind, lesson_dir, *, tracks=None, audio_path=None):
     jobs = st.session_state.setdefault("background_jobs", {})
     if kind in jobs:
@@ -5548,6 +5640,10 @@ def submit_background_job(kind, lesson_dir, *, tracks=None, audio_path=None):
     cancelled = threading.Event()
     target = os.path.realpath(lesson_dir) if lesson_dir else None
     audio = os.path.realpath(audio_path) if audio_path else None
+    paths = list((tracks or {}).values()) + ([audio] if audio else [])
+    if (target and _chrome_lesson(target)) or any(_chrome_lesson(os.path.dirname(os.path.realpath(path))) for path in paths):
+        st.session_state[f"{kind}_error"] = "Cloud audio jobs are unavailable for a Chrome local lesson."
+        return
     if tracks is not None:
         tracks = {source: os.path.realpath(path) for source, path in tracks.items()}
     source = transcript_persistence.read_committed_revision(target) if target else {}
@@ -6307,6 +6403,8 @@ def render_app():
             student_name=st.session_state.get("student_name") or "",
             ingestion_url=f"http://{live_runtime.INGESTION_HOST}:{live_runtime.INGESTION_PORT}",
             capture_token=live_runtime.get_capture_token(),
+            chrome_stt_enabled=chrome_stt.enabled(),
+            chrome_punctuation_ready=chrome_stt.punctuation_ready(),
         )
         recorder_payload = parse_recorder_value(recorder_value)
         if recorder_payload:

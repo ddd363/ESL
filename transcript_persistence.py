@@ -173,6 +173,7 @@ def publish_transcript_snapshot(
     lesson_dir, *, raw_dg=(), consensus_words=(), raw_gl=(), raw_aai=(),
     transcript_text="", lesson_id="", segments=(), audio_clock_s=None,
     observed_ns=None, final=False, expected_base_revision=None,
+    source_variant="canonical_consensus", transcription=None,
 ):
     """Commit words, segment references and text together using one rename.
 
@@ -185,6 +186,8 @@ def publish_transcript_snapshot(
         current = previous.get("revision", 0)
         if previous.get("lesson_id") and lesson_id != previous["lesson_id"]:
             raise ValueError("Lesson identity does not match the committed transcript")
+        if previous and previous.get("source_variant", "canonical_consensus") != source_variant:
+            raise ValueError("Transcription engine does not match the committed transcript")
         stale = (
             (expected_base_revision is not None and current != expected_base_revision)
             or (previous.get("final") and not final)
@@ -197,7 +200,7 @@ def publish_transcript_snapshot(
             "schema_version": 2,
             "revision": current + 1,
             "lesson_id": lesson_id,
-            "source_variant": "canonical_consensus",
+            "source_variant": source_variant,
             "observed_ns": observed_ns,
             "committed_at": datetime.now(timezone.utc).isoformat(),
             "audio_clock_s": audio_clock_s if audio_clock_s is not None and math.isfinite(audio_clock_s) else None,
@@ -207,8 +210,10 @@ def publish_transcript_snapshot(
             "words_gladia": list(raw_gl),
             "words_assemblyai": list(raw_aai),
             "segments": list(segments),
-            "transcript_text": f"Variant: canonical_consensus\nRevision: {current + 1}\n\n{transcript_text}",
+            "transcript_text": f"Variant: {source_variant}\nRevision: {current + 1}\n\n{transcript_text}",
         }
+        if transcription is not None:
+            payload["transcription"] = transcription
         atomic_write_json(os.path.join(lesson_dir, REVISION_FILE), payload, validator=_validate_revision)
         return {"ok": True, "skipped": False, "revision": payload["revision"], "snapshot": payload}
 
@@ -223,7 +228,7 @@ def export_canonical_files(lesson_dir, snapshot, sync=None):
             if snapshot[key] or key in ("words", "words_consensus"):
                 atomic_write_json(os.path.join(lesson_dir, f"{key}.json"), {
                     "version": 2, "revision": revision, "lesson_id": snapshot["lesson_id"],
-                    "variant": "canonical_consensus" if key == "words_consensus" else key,
+                    "variant": snapshot.get("source_variant", "canonical_consensus") if key == "words_consensus" else key,
                     "words": snapshot[key],
                 })
         text = snapshot["transcript_text"]
@@ -285,5 +290,7 @@ def format_transcript(turns):
         hours, remainder = divmod(seconds, 3600)
         minutes, secs = divmod(remainder, 60)
         stamp = f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+        if turn.get("timing") == "capture_clock_at_result_observation":
+            stamp = f"≈{stamp}"
         lines.append(f"[{stamp}] {turn['source'].title()}: {turn['text']}")
     return "\n\n".join(lines) + "\n"
